@@ -170,16 +170,26 @@ export async function handleCustomerEntry(rfidCardId) {
  * Convert weight variation (grams) into integer item delta (+1 taken, -1 returned)
  */
 function computeDeltaUnits(weightChange, unitWeight) {
-  let deltaUnits = -Math.round(weightChange / unitWeight);
+  const absChange = Math.abs(weightChange);
+  let k = Math.round(absChange / unitWeight);
 
-  // THUẬT TOÁN LINH HOẠT: Nếu biến thiên tải trọng >= 20g (ví dụ nhặt vật 48g),
-  // dù tỷ lệ chia làm tròn về 0 thì vẫn chấp nhận là nhặt/trả ít nhất 1 món!
-  if (deltaUnits === 0 && Math.abs(weightChange) >= 20) {
-    deltaUnits = weightChange < 0 ? 1 : -1;
-    console.log(`[Weight Tolerance] Tải trọng ${weightChange}g được tự động làm tròn thành ${deltaUnits} món (Đơn vị mẫu: ${unitWeight}g)`);
+  // Nếu biến thiên tải trọng >= 20g nhưng tỷ lệ chia < 0.5 thì làm tròn 1
+  if (k === 0 && absChange >= 20) {
+    k = 1;
+  }
+  if (k === 0) return 0;
+
+  // Kiểm tra sai số 10%: Độ lệch không được vượt quá sai số của 1 món mẫu (10% unitWeight)
+  const expected = k * unitWeight;
+  const maxAllowedDiff = Math.max(10.0, unitWeight * 0.10); // Cho phép tối thiểu 10g hoặc 10%
+  const diff = Math.abs(absChange - expected);
+
+  if (diff > maxAllowedDiff) {
+    console.warn(`⚠️ [Tolerance Warning] Biến thiên ${weightChange}g (k=${k}, kỳ vọng ${expected}g) lệch ${diff.toFixed(1)}g > ${maxAllowedDiff.toFixed(1)}g (10%) -> Từ chối cập nhật giỏ hàng!`);
+    return 0;
   }
 
-  return deltaUnits;
+  return weightChange < 0 ? k : -k;
 }
 
 /**

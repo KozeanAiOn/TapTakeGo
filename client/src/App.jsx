@@ -3,7 +3,6 @@ import { apiFetch, socket } from './services/api';
 import CustomerPortal from './components/CustomerPortal';
 import ExitCheckoutKiosk from './components/ExitCheckoutKiosk';
 import AdminPortal from './components/AdminPortal';
-import HardwareSimulator from './components/HardwareSimulator';
 import { 
   Smartphone, 
   Tv, 
@@ -391,26 +390,14 @@ export default function App() {
 
                 <button
                   onClick={() => setCurrentView('checkout')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
                     currentView === 'checkout'
                       ? 'bg-white text-blue-600 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <Tv className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Màn Hình Cửa Ra (Kiosk)</span>
-                </button>
-
-                <button
-                  onClick={() => setCurrentView('simulator')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                    currentView === 'simulator'
-                      ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm'
-                      : 'text-indigo-600 hover:text-indigo-900'
-                  }`}
-                >
-                  <Cpu className="w-3.5 h-3.5" />
-                  <span>Giả Lập IoT (Quan Sát)</span>
+                  <span>Màn Hình Cửa Ra (Kiosk)</span>
                 </button>
               </>
             ) : (
@@ -426,18 +413,6 @@ export default function App() {
                 >
                   <Smartphone className="w-3.5 h-3.5" />
                   <span>Giỏ Hàng & Thẻ Của Tôi</span>
-                </button>
-
-                <button
-                  onClick={() => setCurrentView('simulator')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                    currentView === 'simulator'
-                      ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm'
-                      : 'text-indigo-600 hover:text-indigo-900'
-                  }`}
-                >
-                  <Cpu className="w-3.5 h-3.5" />
-                  <span>Thử Nghiệm Mua Sắm (IoT)</span>
                 </button>
               </>
             )}
@@ -502,10 +477,6 @@ export default function App() {
 
         {currentView === 'checkout' && isAdmin && (
           <ExitCheckoutKiosk />
-        )}
-
-        {currentView === 'simulator' && (
-          <HardwareSimulator currentUser={currentUser} isAdmin={isAdmin} />
         )}
       </main>
 

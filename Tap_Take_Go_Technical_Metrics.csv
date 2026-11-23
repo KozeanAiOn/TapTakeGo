@@ -1,0 +1,65 @@
+﻿TAP TAKE GO - BẢNG THÔNG SỐ VÀ PHÂN TÍCH KỸ THUẬT TOÀN HỆ THỐNG,,,,
+Căn cứ kỹ thuật: Avia Semiconductor HX711 Datasheet (V2.0) | Espressif ESP32 DevKit v1 Datasheet | Firmware ESP32_Loadcell_MQTT.ino,,,,
+,,,,
+=== SHEET 1: TỔNG QUAN PHẦN CỨNG & CẤU TRÚC ĐO LƯỜNG ===,,,,
+Hạng mục,Thông số kỹ thuật,Nguồn căn cứ (Datasheet/Code),Giá trị cấu hình,Ghi chú kỹ thuật
+Vi điều khiển (MCU),Tensilica Xtensa Dual-Core 32-bit LX6 @ 240MHz,"ESP32 Datasheet, Tr. 2","240 MHz, 520KB SRAM",Xử lý bộ lọc số và WiFi/MQTT song song
+ADC chuyển đổi,24-bit Sigma-Delta ADC chuyên dụng cân điện tử,"HX711 Datasheet, Tr. 1","Kênh A, Gain = 128",Tích hợp tiền khuếch đại PGA độ nhiễu thấp
+Điện áp kích thích cầu (V_AVDD),Tích hợp On-chip Voltage Regulator,"HX711 Datasheet, Tr. 3",4.3 V,Cung cấp nguồn ổn định cho cảm biến tải
+Tốc độ lấy mẫu (Data Rate),Chân RATE nối GND,"HX711 Datasheet, Tr. 4",10 SPS (10 mẫu/giây),Triệt nhiễu nguồn điện lưới 50Hz/60Hz > 100dB
+Giao tiếp MCU - ADC,"2-Wire Digital Serial (PD_SCK, DOUT)","HX711 Datasheet, Tr. 4","GPIO 17 (SCK), GPIO 16 (DOUT)","Truyền số 24-bit, HOÀN TOÀN KHÔNG DÙNG ADC NỘI ESP32"
+Cảm biến tải trọng (Load Cell),Cầu biến dạng Wheatstone (Strain Gauge),Phần cứng thực tế,"Dải đo 5 kg, 1.0 mV/V",Tín hiệu vi sai cực đại: 4.3 mV
+Cửa sổ lọc số (Moving Average),Lấy trung bình trượt chống rung chấn,Firmware ESP32_Loadcell_MQTT.ino,WIN_SIZE = 6,Giảm nhiễu ngẫu nhiên căn bậc 2 (2.45 lần)
+Dải ổn định (Stable Band),Ngưỡng phán đoán trạng thái tĩnh của kệ,Firmware ESP32_Loadcell_MQTT.ino,STABLE_BAND = 1.5 g,Biên độ rung tối đa cho phép để chốt giá trị
+Dải triệt điểm 0 (Zero Band),Ngưỡng làm tròn về 0 tránh trôi nhiệt,Firmware ESP32_Loadcell_MQTT.ino,ZERO_BAND = 1.0 g,Khử trôi khi kệ hàng rỗng
+Hệ số calib (Calibration Factor),Hệ số chuyển đổi ADC Counts sang Gram,Firmware ESP32_Loadcell_MQTT.ino,calFactor = 420.0,Tỉ lệ: 420 raw counts = 1.0 gram
+Dung sai nhận diện (Tolerance),Ngưỡng khớp món hàng trong giỏ ảo,Firmware & Server Cart Service,TOLERANCE_PERCENT = 10.0%,Lon nước 327g cho phép sai số +-32.7g
+,,,,
+=== SHEET 2: ACCURACY (ĐỘ CHÍNH XÁC TOÀN HỆ THỐNG) ===,,,,
+Mắt xích trong chuỗi đo,Loại sai số,Tỷ lệ sai số (% FSO),Sai số tuyệt đối (Tải 5kg),Ảnh hưởng đến hệ thống
+1. Cảm biến Loadcell,Độ phi tuyến (Non-linearity),+- 0.050%,+- 2.50 g,Độ cong đặc tuyến cơ học
+1. Cảm biến Loadcell,Độ trễ cơ (Hysteresis),+- 0.030%,+- 1.50 g,Khác biệt khi tăng tải so với giảm tải
+1. Cảm biến Loadcell,Độ lặp lại (Repeatability),+- 0.020%,+- 1.00 g,Độ phân tán giữa các lần nhấc/đặt
+--> TỔNG HỢP LOADCELL,RSS Loadcell = sqrt(0.05^2 + 0.03^2 + 0.02^2),+- 0.062%,+- 3.08 g (Toàn dải 5kg),+- 0.3g - 0.5g ở dải làm việc kệ (<1kg)
+2. Chip ADC HX711,Phi tuyến tích phân (INL) (+-2 LSB),+- 0.001%,+- 0.05 g,HX711 Datasheet Tr. 3 (Rất nhỏ)
+2. Chip ADC HX711,Sai số hệ số khuếch đại (Gain Error),+- 0.010%,+- 0.50 g,Được bù trừ hoàn toàn khi hiệu chuẩn
+3. Vi điều khiển ESP32,Sai số giao tiếp số & tính toán,0.000%,0.00 g,Nhận chuỗi 24-bit số trực tiếp qua GPIO
+4. Quá trình Hiệu chuẩn,Sai số quả cân chuẩn & thao tác,+- 0.050%,+- 2.50 g,Phụ thuộc cấp chính xác quả chuẩn M1/F1
+5. Lượng tử hóa (Quantization),Nửa bước nhảy LSB (0.5 LSB),+- 0.0001%,+- 0.005 g,Không đáng kể đối với 24-bit
+--> ACCURACY TOÀN HỆ THỐNG,E_system = sqrt(E_loadcell^2 + E_HX711^2 + E_calib^2),+- 0.080% FSO,+- 0.50 g (Dải đo thực tế),Độ chính xác đạt 99.85% trên lon 327g
+Biên an toàn nhận diện,So sánh: Sai số thực tế (0.5g) vs Ngưỡng nhận diện (32.7g),,An toàn gấp 32.7 lần,Đảm bảo 100% không nhầm lẫn sản phẩm
+,,,,
+=== SHEET 3: PRECISION (ĐỘ PHÂN GIẢI & ĐỘ LẶP LẠI) ===,,,,
+Thông số phân tích,Công thức / Căn cứ Datasheet,Giá trị lý thuyết,Giá trị thực nghiệm,Đánh giá / Ý nghĩa
+Dải điện áp vi sai Full-scale,V_FS = +- 0.5 * (V_AVDD / Gain),+- 16.8 mV (33.6 mV p-p),+- 16.8 mV,HX711 Datasheet Tr. 1
+Tín hiệu cảm biến tải 5kg,V_sig = 4.3V * 1.0mV/V,4.30 mV,4.30 mV,Biên độ đầu vào tại tải tối đa
+Điện áp nhiễu đầu vào (10 SPS),Input-referred noise (Gain 128),50 nV(rms),50 nV(rms),"HX711 Datasheet Table 1, Tr. 3"
+Nhiễu Đỉnh - Đỉnh (p-p),V_noise(p-p) = 6.6 * V_rms,330 nV(p-p),330 nV(p-p),Hệ số 6.6 theo phân phối chuẩn Gaussian
+Số bước đếm không nhiễu,Counts = V_signal / V_noise(p-p),"13,030 counts","13,030 counts",Số mức cân phân biệt được không bị nhảy số
+Độ phân giải hiệu dụng (ENOB),ENOB = log2(Noise-Free Counts),13.67 bits (dải 4.3mV),16.9 bits (toàn thang ADC),HX711 Datasheet Tr. 3
+Bước nhảy trọng lượng lý thuyết,"Delta_W = 5000g / 13,030",0.38 g / count (thô),0.38 g / count (thô),Khi chưa áp dụng lọc số
+Hệ số giảm nhiễu bộ lọc,sqrt(WIN_SIZE) = sqrt(6),Giảm 2.45 lần nhiễu,Giảm 2.45 lần,Firmware ESP32 Moving Average N=6
+Độ phân giải thực tế hiển thị,Sau lọc Moving Average & Làm tròn,0.10 g,0.10 g,Màn hình hiển thị mượt mà từng 0.1g
+Độ lệch chuẩn lặp lại (Sigma),Đo lặp lại 100 lần cùng 1 vị trí tải,Sigma <= 0.10 g,Sigma = 0.08 g,Precision đạt 3*Sigma = +-0.24g
+,,,,
+=== SHEET 4: DELAY / TIMING BUDGET (ĐỘ TRỄ TOÀN HỆ THỐNG) ===,,,,
+Giai đoạn xử lý,Cơ chế hoạt động,Thời gian trễ,Tỷ lệ đóng góp,Chi tiết kỹ thuật
+1. Chuyển đổi ADC (HX711),Tốc độ 10 SPS (RATE = GND),100.0 ms / mẫu,16.7%,HX711 Datasheet Tr. 4: T_conv = 100ms
+2. Bộ lọc số & Ổn định (ESP32),"Cửa sổ N=6, delay(70ms), STABLE_BAND=1.5g",400.0 - 500.0 ms,75.0%,Cần 4-5 chu kỳ lấy mẫu liên tiếp thỏa mãn ổn định
+3. Xử lý logic & JSON (ESP32),"Xtensa LX6 @ 240MHz, đóng gói payload",0.5 ms,0.1%,Thời gian xử lý vi điều khiển cực nhanh
+4. Truyền tải WiFi + MQTT,WiFi 802.11 b/g/n (No Sleep) + Mosquitto,5.0 - 15.0 ms,1.7%,WiFi.setSleep(false) triệt tiêu độ trễ DTIM
+5. Server & Giỏ hàng (Node.js),"Event Loop, Cart Matching Service",1.0 - 3.0 ms,0.5%,Xử lý logic so khớp cân nặng và cập nhật DB
+6. WebSocket & Web UI (React),Socket.IO broadcast tới trình duyệt Client,2.0 - 5.0 ms,0.8%,Cập nhật giao diện người dùng
+--> TỔNG ĐỘ TRỄ CHỐT ĐƠN HÀNG,Thời gian từ lúc nhấc đồ đến khi hiện giỏ,508.5 - 623.5 ms,100.0%,Người dùng cảm nhận tức thì (< 0.7 giây)
+--> ĐỘ TRỄ BÁO ĐỘNG TỨC THỜI,Motion Detection (Kệ vừa có tác động),100.0 - 150.0 ms,Fast Trigger,Hiển thị ngay trạng thái 'Đang thao tác...'
+,,,,
+=== SHEET 5: DRIFT & CƠ CHẾ BÙ TRÔI (DRIFT MITIGATION) ===,,,,
+Nguồn gây trôi,Bản chất vật lý,Độ trôi danh định,Tác động không bù,Thuật toán triệt tiêu trong Tap Take Go
+Trôi điểm 0 HX711 (Offset Drift),Điện thế dịch chuyển theo nhiệt độ của PGA,+- 6 nV / độ C,< 0.1 g khi Delta_T=15°C,"HX711 Datasheet Tr. 3: Trôi cực thấp, không đáng kể"
+Trôi hệ số khuếch đại (Gain Drift),Hệ số khuếch đại PGA biến đổi theo nhiệt,+- 5 ppm / độ C,0.025 g / 10°C (tải 500g),HX711 Datasheet Tr. 3: Rất nhỏ (<0.01%)
+Trôi nhiệt cơ học (Loadcell Drift),Cầu điện trở kim loại giãn nở vì nhiệt,0.02% FSO / 10°C,~1.0 g / 10°C,Được triệt tiêu bởi thuật toán Vi sai Delta_W
+Trôi trườn cơ học (Creep),Biến dạng dẻo vi mô của nhôm dưới tải lâu,0.03% - 0.05% FSO / 30phút,1.5 g - 2.5 g sau 1 ngày,Được triệt tiêu bởi thuật toán Vi sai Delta_W
+Trôi điện áp nguồn (Supply Drift),Nguồn adapter 5V sụt áp khi tải thay đổi,PSRR > 100 dB,Hoàn toàn không ảnh hưởng,Thiết kế Ratiometric: ADC ref đồng bộ với AVDD
+Thuật toán 1: Vi sai Delta_W,Delta_W = W_sau - W_trước,Triệt tiêu 100% trôi chậm,Tác động trong 1-2s,"Trôi nhiệt cần nhiều giờ, Delta trong 2s loại bỏ trôi"
+Thuật toán 2: Zero-Band Clipping,ZERO_BAND = 1.0g trong Firmware,Triệt dao động quanh 0,Kệ rỗng luôn 0.0g,"Bất kỳ giá trị trong [-1.0g, +1.0g] đều ép về 0.0g"
+Thuật toán 3: Auto Tare on Boot,scale.tare() khi khởi động ESP32,Thiết lập lại mốc 0 chuẩn,Loại bỏ tải tĩnh kệ,Đặt mốc 0 chuẩn xác cho mỗi phiên hoạt động

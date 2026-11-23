@@ -18,6 +18,8 @@ import orderRoutes from './routes/orderRoutes.js';
 import webhookRoutes from './routes/webhookRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
 import simulatorRoutes from './routes/simulatorRoutes.js';
+import gateRoutes from './routes/gateRoutes.js';
+import aiRoutes from './routes/aiRoutes.js';
 
 dotenv.config();
 
@@ -63,6 +65,18 @@ app.use('/api/orders', orderRoutes);
 app.use('/api/webhook', webhookRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/simulator', simulatorRoutes);
+app.use('/api/gate', gateRoutes);
+app.use('/api/ai', aiRoutes);
+
+// Compatibility aliases for TAP GATE RFID
+app.use('/api/scans', (req, res, next) => {
+  req.url = '/scan' + req.url;
+  gateRoutes(req, res, next);
+});
+app.use('/api/state', (req, res, next) => {
+  req.url = '/state' + req.url;
+  gateRoutes(req, res, next);
+});
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -135,7 +149,7 @@ async function bootstrap() {
   }
 
   // 2. Initialize MQTT Broker & Client
-  const mqttBrokerUrl = process.env.MQTT_BROKER_URL || 'mqtt://localhost:1883';
+  const mqttBrokerUrl = process.env.MQTT_BROKER_URL || 'mqtt://127.0.0.1:1883';
   await initMQTT(mqttBrokerUrl);
 
   // 3. Start Express HTTP Server

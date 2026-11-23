@@ -5,6 +5,34 @@ node_modules/
 # Production builds
 client/dist/
 
+# Python & Virtual Environments
+__pycache__/
+*/__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+*/.venv/
+venv/
+*/venv/
+.deps/
+*/.deps/
+
+# AI Training Outputs, Video Recordings & Temporary Runs
+runs/
+ai/runs/
+*.avi
+*.mp4
+customer_runs/
+*/customer_runs/
+session_logs/
+*/session_logs/
+_inspection_tap_take_go/
+*/_inspection_tap_take_go/
+
+# Scratch & temporary inspection files
+scratch_inspect.py
+doc_paragraphs.txt
+
 # Environment files
 .env
 *.env
@@ -17,3 +45,6 @@ Thumbs.db
 npm-debug.log*
 .vscode/
 .idea/
+.theia/
+*/.theia/
+

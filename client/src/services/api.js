@@ -1,7 +1,9 @@
 import { io } from 'socket.io-client';
 
-// Use same host or fallback to localhost:5000 in dev
-const SOCKET_URL = window.location.port === '5173' ? 'http://localhost:5000' : window.location.origin;
+// Dynamic socket URL: uses current hostname so Tailscale / LAN IP works flawlessly
+const SOCKET_URL = window.location.port === '5173'
+  ? `${window.location.protocol}//${window.location.hostname}:5000`
+  : window.location.origin;
 
 export const socket = io(SOCKET_URL, {
   transports: ['websocket', 'polling'],

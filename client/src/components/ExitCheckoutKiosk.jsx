@@ -145,16 +145,25 @@ export default function ExitCheckoutKiosk() {
       setGateOpen(data.status === 'OPEN');
     };
 
+    const onGateScan = (data) => {
+      if (data?.type === 'EXIT_CHECKOUT' && data?.cart) {
+        setPaymentSuccessOrder(null);
+        setActiveCart(data.cart);
+      }
+    };
+
     socket.on('customer_at_gate', onCustomerAtGate);
     socket.on('cart_updated', onCartUpdated);
     socket.on('payment_success', onPaymentSuccess);
     socket.on('gate_exit_event', onGateExit);
+    socket.on('gate_scan_event', onGateScan);
 
     return () => {
       socket.off('customer_at_gate', onCustomerAtGate);
       socket.off('cart_updated', onCartUpdated);
       socket.off('payment_success', onPaymentSuccess);
       socket.off('gate_exit_event', onGateExit);
+      socket.off('gate_scan_event', onGateScan);
     };
   }, []);
 

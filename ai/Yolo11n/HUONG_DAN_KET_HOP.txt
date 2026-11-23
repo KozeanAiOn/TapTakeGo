@@ -1,0 +1,89 @@
+BẢN KẾT HỢP ID + POSE + HÀNG HÓA — V5
+
+CHẠY
+Mở run_shelf.cmd. Màn hình hiện v5 SHELF.
+Nếu camera ở nguồn 1: .\run_shelf.cmd --source 1
+Nhìn camera khoảng 1 giây khi vào lần đầu hoặc quay lại để nhận Customer ID.
+Q hoặc Esc: thoát. Không có chức năng quay video.
+run_customers.cmd vẫn chạy bản v4 chỉ theo dõi ID như trước.
+
+MODEL ĐANG DÙNG
+- C:\yolo_shelf\yolo11n-pose.pt: phát hiện người, theo dõi và xác định khớp cơ thể.
+  Trong chế độ v5, model này thay cho yolo11n.pt phát hiện người.
+- C:\yolo_shelf\runs\vnproducts\coca_v3_30\weights\best.pt: model hàng hóa đã train,
+  có 152 nhãn, gồm coca_zero_vani và coca_zero_nangcap.
+- YuNet + SFace trong face_models: nhận lại Customer ID bằng khuôn mặt.
+- yolo26n-reid.onnx: đặc trưng cơ thể cho bộ quản lý ID đang hoạt động.
+
+TÙY CHỌN MODEL HÀNG HÓA KHÁC
+    .\run_shelf.cmd --product-weights "D:\duong_dan\best.pt"
+Những model này chạy phối hợp; không gộp trọng số hay huấn luyện lại.
+
+SẢN PHẨM NHỎ / CAMERA ĐẶT XA
+Model hàng hóa mặc định xử lý ở imgsz=960; phần người/pose vẫn ở imgsz=640.
+Có thể thử giữ nhiều chi tiết sản phẩm hơn:
+    .\run_shelf.cmd --product-imgsz 1280
+Nếu tốc độ chậm, quay về:
+    .\run_shelf.cmd --product-imgsz 640
+Tăng kích thước xử lý có thể giúp vật nhỏ nhưng không khôi phục được chi tiết
+đã mất do camera mờ, thiếu sáng, nén mạnh hoặc vật quá xa ngay trong ảnh gốc.
+Khoanh vùng S chỉ xác định vùng kệ để suy luận lấy/trả, KHÔNG phóng to ảnh cho model.
+Đặt góc chéo thấy rõ mặt trước sản phẩm và tay thao tác; tránh ánh đèn phản vào lon.
+Chưa có khoảng cách mét cố định: phụ thuộc camera, ống kính và kích thước hàng.
+Nếu vẫn bỏ sót ở xa, cần dữ liệu train có đúng tỷ lệ sản phẩm nhỏ/góc xa của camera.
+
+HIỂN THỊ
+- Khung người và C001/C002...: danh tính khách trong lần chạy.
+- Khung xương: vai, khuỷu tay, cổ tay và các điểm cơ thể YOLO Pose dự đoán.
+- Khung sản phẩm: tên nhãn model và số track của món hàng.
+- C001 | NEAR: cổ tay C001 ở gần sản phẩm trong ảnh 2D; chưa kết luận đã cầm/lấy.
+- C001 | MOVING: sản phẩm và cổ tay có chuyển động tương ứng qua nhiều khung.
+- CHECK PERSON: chưa rõ ID hoặc nhiều khách cùng có tay gần món đó.
+
+THỬ DẤU HIỆU LẤY/TRẢ
+1. Đặt hàng ở vị trí ổn định, camera cố định và nhìn thấy cả tay lẫn sản phẩm.
+2. Nhấn S. Kéo chuột khoanh vùng mặt kệ chứa hàng trên ảnh, Enter xác nhận.
+   Không khoanh toàn bộ người hoặc toàn bộ ảnh. Nhấn S để chọn lại khi đổi góc camera.
+3. Để sản phẩm trên kệ được quan sát ít nhất 0,4 giây trước khi lấy.
+4. Lấy sản phẩm ra khỏi vùng kệ trong khi camera nhìn thấy tay và sản phẩm.
+5. Đưa sản phẩm trở vào vùng kệ, đặt yên rồi rút tay ra.
+
+POSSIBLE TAKE: sản phẩm đã được thấy ổn định trong vùng kệ, sau đó đi ra khỏi
+vùng ấy cùng chuyển động cổ tay của một khách đã xác định ID.
+POSSIBLE RETURN: sản phẩm từng có dấu hiệu lấy bởi khách đó trở lại vùng kệ,
+đứng yên và tay nhìn thấy được rời xa sản phẩm.
+
+ĐÂY LÀ DẤU HIỆU HÀNH ĐỘNG THỬ NGHIỆM, CHƯA PHẢI XÁC NHẬN MUA HÀNG.
+YOLO11n-Pose không tự phân loại lấy/trả; shelf_actions.py suy luận từ chuỗi quan sát.
+Một người chỉ cầm món hàng đi qua vùng kệ vẫn có thể gây nhầm trong ảnh 2D.
+Mất dấu sản phẩm, đổi track, đổi nhãn hoặc che cổ tay sẽ làm bỏ lỡ hành động.
+Hai người trao hàng cho nhau chưa được xử lý thành hành động giao hàng.
+Bản này chưa cập nhật giỏ hoặc thanh toán.
+
+NẾU CHƯA CHỌN VÙNG KỆ
+Vẫn hiện ID, khung xương, hàng hóa, NEAR và MOVING.
+Không xuất POSSIBLE TAKE / RETURN khi chưa có vùng kệ.
+Có thể truyền vùng kệ chuẩn hóa theo ảnh (x1 y1 x2 y2 từ 0 đến 1) qua --shelf-roi.
+Không tự lưu vùng kệ sang lần chạy khác để tránh dùng vùng cũ khi camera đã di chuyển.
+
+FILE
+track_customers.py: có thêm chế độ --shelf; mặc định vẫn chạy v4.
+shelf_runtime.py: chạy model hàng hóa và ghép các điểm cổ tay với đúng track người.
+shelf_actions.py: theo dõi bằng chứng tương tác, xuất sự kiện ứng viên theo Customer ID.
+run_shelf.cmd: chạy chế độ kết hợp.
+test_shelf_actions.py: kiểm tra tương tác và ghép khớp tay với đúng khách.
+Các file quản lý ID và khuôn mặt đang hoạt động được dùng lại.
+
+DỮ LIỆU
+Nhật ký chữ ở customer_runs\<thời gian>\events.jsonl.
+Sự kiện action_candidate có event_id, run_id, customer_id, sku, tên sản phẩm,
+product_track, thời gian, hành động và confirmed=false. Không tự cộng/trừ giỏ.
+
+KIỂM CHỨNG
+41 bài kiểm tra logic tương tác, ánh xạ pose, ID mặt và camera đạt.
+Đoạn dữ liệu có sẵn 120 khung: 1 ID khách, 108 khung ACTIVE sau thu thập ban đầu;
+có hàng hóa được phát hiện trong 120/120 khung.
+Đã quan sát khung xương, nhãn hai loại Coca và liên kết NEAR với C001.
+Chưa đo độ chính xác lấy/trả trên kệ thật với nhiều khách.
+
+    & C:\yolo_shelf\.venv\Scripts\python.exe -m unittest test_shelf_actions test_face_customers test_customer_camera -v

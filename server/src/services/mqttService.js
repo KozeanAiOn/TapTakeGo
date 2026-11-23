@@ -7,6 +7,7 @@ import {
   handleCustomerEntry,
   registerMQTTPublisher
 } from './cartService.js';
+import { processScan } from './gateService.js';
 
 let aedesInstance = null;
 let brokerServer = null;
@@ -19,7 +20,7 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
     brokerServer = net.createServer(aedesInstance.handle);
 
     await new Promise((resolve) => {
-      brokerServer.listen(port, () => {
+      brokerServer.listen(port, '0.0.0.0', () => {
         console.log(`📡 [MQTT Broker] Embedded Aedes broker running on port ${port}`);
         resolve();
       });
@@ -59,6 +60,9 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
       clientInstance.subscribe('store/gate/exit', (err) => {
         if (!err) console.log(' Subscribed to topic: store/gate/exit');
       });
+      clientInstance.subscribe('store/gate/rfid', (err) => {
+        if (!err) console.log(' Subscribed to topic: store/gate/rfid');
+      });
     });
 
     clientInstance.on('message', async (topic, message) => {
@@ -90,11 +94,11 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
           } else if (slot_id !== undefined && weight_change !== undefined) {
             await handleWeightChange(slot_id, Number(weight_change), user_id || card_id || null);
           }
-        } else if (topic === 'store/gate/entry') {
-          // Hardware RFID scanner sends: { "rfid_card_id": "RFID_88A1B2" }
-          const { rfid_card_id } = payload;
-          if (rfid_card_id) {
-            await handleCustomerEntry(rfid_card_id);
+        } else if (topic === 'store/gate/entry' || topic === 'store/gate/exit' || topic === 'store/gate/rfid') {
+          // Hardware RFID scanner sends: { "uid": "4F BC 4B 41" } or { "rfid_card_id": "..." }
+          const cardUid = payload.uid || payload.rfid_card_id || payload.card_id;
+          if (cardUid) {
+            await processScan({ uid: String(cardUid), source: 'MQTT' });
           }
         }
       } catch (err) {
