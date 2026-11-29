@@ -1,0 +1,11 @@
+# Tap Take Go - AI Vision Requirements
+# Cài đặt: pip install -r requirements.txt
+ultralytics>=8.3.0
+torch
+torchvision
+opencv-python>=4.8.0
+onnxruntime
+pyyaml>=6.0
+pillow>=10.0
+requests>=2.31.0
+numpy>=1.24.0

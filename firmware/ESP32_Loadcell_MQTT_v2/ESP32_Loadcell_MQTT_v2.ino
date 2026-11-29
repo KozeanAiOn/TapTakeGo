@@ -1,12 +1,18 @@
 /*
  * ==============================================================================
- *  TAP TAKE GO - FIRMWARE CÂN THÔNG MINH LOADCELL HX711 (ESP32 MQTT SIÊU NHANH)
+ *  TAP TAKE GO - FIRMWARE CÂN LOADCELL HX711 (PHIÊN BẢN v2 - WIFIMANAGER PORTAL)
  * ==============================================================================
  *  - Dành cho mô hình: MỖI CÂN SỬ DỤNG 1 CON ESP32 ĐỘC LẬP
  *  - Giao tiếp: WiFi + MQTT (Broker tích hợp sẵn trong Tap Take Go Server ở cổng 1883)
+ *  - CẤU HÌNH WIFI TỰ ĐỘNG (WIFIMANAGER CAPTIVE PORTAL):
+ *      + Khi đến nơi mới hoặc mất mạng: ESP32 tự phát WiFi "TTG_Scale_Config_AP"
+ *      + Dùng điện thoại kết nối vào WiFi đó -> Mở web nhập WiFi, Mật khẩu và IP Máy tính!
+ *      + Nhấn GIỮ NÚT D5 TRONG 3 GIÂY bất cứ lúc nào để chủ động đổi WiFi/IP máy tính!
  *  - Tích hợp 2 Nút bấm phần cứng:
  *      + Nút D4 (GPIO 4): Lưu khối lượng mẫu của 1 vật thể (Unit Weight).
- *      + Nút D5 (GPIO 5): Chuyển đổi qua lại giữa Màn hình 1 và Màn hình 2.
+ *      + Nút D5 (GPIO 5): 
+ *          * Nhấn nhanh: Chuyển đổi qua lại giữa Màn hình 1 (Khối lượng) và Màn hình 2 (Số lượng PCS).
+ *          * Nhấn giữ 3s: Bật chế độ Cấu Hình WiFi / IP Máy Tính (WiFiManager Portal).
  *  - 2 Chế độ hiển thị OLED:
  *      + Màn hình 1: Hiển thị Khối lượng tổng (g).
  *      + Màn hình 2: Hiển thị Số lượng món (PCS) tính từ khối lượng mẫu đã lưu.
@@ -22,22 +28,22 @@
 #include <PubSubClient.h>
 #include <HX711.h>
 #include <Preferences.h>
+#include <WiFiManager.h> // Thư viện WiFiManager by tzapu (Cài trong Library Manager)
 
 // ==============================================================================
-// 1. CẤU HÌNH THÔNG SỐ (CHỈNH SỬA TẠI ĐÂY)
+// 1. CẤU HÌNH THÔNG SỐ MẶC ĐỊNH (LƯU VÀO FLASH PREFERENCES)
 // ==============================================================================
 
-// [QUAN TRỌNG] Đặt mã vị trí cân: "KH1_1" (Cân 1), "KH1_2" (Cân 2), "KH1_3" (Cân 3)
-const char* SLOT_ID = "KH1_1";
+// Cấu hình mạng mặc định (dùng khi chưa cài đặt qua Web Portal)
+const char* DEFAULT_SLOT_ID     = "KH1_1";
+const char* DEFAULT_MQTT_SERVER = "192.168.137.1"; // IP Hotspot máy tính mặc định hoặc IP LAN
+const int   MQTT_PORT           = 1883;
+const char* MQTT_TOPIC          = "store/sensor/weight";
 
-// Cấu hình mạng WiFi
-const char* WIFI_SSID     = "11111111";    // <-- Tên WiFi của bạn
-const char* WIFI_PASSWORD = "homnaytest7";    // <-- Mật khẩu WiFi của bạn
-
-// Địa chỉ IP của máy tính đang chạy Backend Tap Take Go Server
-const char* MQTT_SERVER   = "10.21.190.61"; // <-- IP máy tính của bạn (cổng 1883)
-const int   MQTT_PORT     = 1883;
-const char* MQTT_TOPIC    = "store/sensor/weight";
+// Biến lưu cấu hình động (tải từ bộ nhớ Flash)
+char slot_id[16]     = "KH1_1";
+char mqtt_server[40] = "192.168.137.1";
+bool shouldSaveConfig = false;
 
 // Chân nối mạch HX711
 const int HX711_DT_PIN  = 16;
@@ -45,7 +51,7 @@ const int HX711_SCK_PIN = 17;
 
 // Chân 2 Nút bấm (D4 và D5 trên ESP32 DevKit)
 const int BTN_SAVE_PIN  = 4;  // Nút D4: Lưu khối lượng mẫu đơn vị
-const int BTN_MODE_PIN  = 5;  // Nút D5: Chuyển đổi Màn hình (Khối lượng <-> Số lượng)
+const int BTN_MODE_PIN  = 5;  // Nút D5: Nhấn nhanh đổi màn hình | Nhấn giữ 3s bật WiFiManager
 
 // Màn hình OLED 128x64 (I2C SDA=21, SCL=22)
 #define USE_OLED true
@@ -101,63 +107,84 @@ unsigned long lastMqttRetry  = 0;
 float lastSentWeight = -9999.0f;
 bool  lastSentStable = false;
 
-// Trạng thái nút bấm chống dội (Debounce)
+// Trạng thái nút bấm chống dội & đo thời gian nhấn giữ
 bool lastBtnSave = HIGH;
 bool lastBtnMode = HIGH;
+unsigned long btnModePressStart = 0;
+bool btnModeHolding = false;
 unsigned long lastDebounceSave = 0;
 unsigned long lastDebounceMode = 0;
+
+// Callback khi người dùng bấm Save trên Web Portal của WiFiManager
+void saveConfigCallback() {
+  Serial.println("[CONFIG] Nguoi dung da bam Save tren Web Portal!");
+  shouldSaveConfig = true;
+}
 
 // ==============================================================================
 // 3. HÀM TÍNH SỐ LƯỢNG VÀ KIỂM TRA SAI SỐ 10%
 // ==============================================================================
-// Kiểm tra sai lệch khối lượng:
-// NGUYÊN TẮC: Độ lệch tổng (diff) KHÔNG ĐƯỢC VƯỢT QUÁ sai số tối đa của 1 món mẫu (10% unitWeight).
-// Điều này ngăn chặn triệt để tình trạng: 1 lon đúng (392g) + 1 lon sai (327g) bị chia đôi
-// làm giảm phần trăm sai số xuống 8% và lọt lưới!
 void evaluatePieces(float weight, float unitW, int &outPcs, bool &outError, float &outErrPercent) {
   outPcs = 0;
   outError = false;
   outErrPercent = 0.0f;
 
   if (weight < ZERO_BAND || unitW < 1.0f) {
-    return; // Cân trống -> Không lỗi
-  }
-
-  // Số lượng món ước tính gần nhất
-  int k = (int)round(weight / unitW);
-
-  if (k <= 0) {
-    // Có vật đặt lên nhưng quá nhẹ so với mẫu (chưa đủ 0.5 món)
-    outError = true;
-    outErrPercent = ((unitW - weight) / unitW) * 100.0f;
     return;
   }
 
-  float expected = k * unitW;
-  float diff = fabs(weight - expected);
+  int estPcs = (int)round(weight / unitW);
+  if (estPcs < 1) estPcs = 1;
 
-  // Sai số tối đa cho phép của 1 món mẫu (ví dụ 10% của 392g = 39.2g)
+  float expectedW = (float)estPcs * unitW;
+  float totalDiff = fabs(weight - expectedW);
   float maxAllowedDiff = unitW * (TOLERANCE_PERCENT / 100.0f);
 
-  // Tính phần trăm lệch so với 1 món mẫu
-  outErrPercent = (diff / unitW) * 100.0f;
+  outErrPercent = (totalDiff / unitW) * 100.0f;
 
-  // Nếu độ lệch tổng vượt quá sai số cho phép của 1 món -> CÓ VẬT BỊ LỆCH/SAI LOẠI!
-  if (diff > maxAllowedDiff) {
+  if (totalDiff > maxAllowedDiff) {
     outError = true;
-    outPcs = 0; // Đánh dấu không hợp lệ
+    outPcs = 0;
   } else {
     outError = false;
-    outPcs = k;
+    outPcs = estPcs;
   }
 }
 
 // ==============================================================================
-// 4. HIỂN THỊ OLED: MÀN HÌNH 1 & MÀN HÌNH 2
+// 4. HIỂN THỊ MÀN HÌNH OLED
 // ==============================================================================
 #if USE_OLED
+void showPortalOLED(const char* apName, const char* ipStr) {
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_7x14B_tr);
+  u8g2.drawStr(6, 14, "[ CAI DAT WIFI ]");
+  u8g2.drawHLine(0, 17, 128);
+
+  u8g2.setFont(u8g2_font_6x10_tr);
+  u8g2.drawStr(0, 31, "Ket noi WiFi:");
+  u8g2.setFont(u8g2_font_7x14B_tr);
+  u8g2.drawStr(0, 46, apName);
+
+  u8g2.setFont(u8g2_font_5x8_tr);
+  char ipBuf[36];
+  snprintf(ipBuf, sizeof(ipBuf), "IP: %s (Pass: 12345678)", ipStr);
+  u8g2.drawStr(0, 60, ipBuf);
+  u8g2.sendBuffer();
+}
+
 void updateOLED() {
   u8g2.clearBuffer();
+
+  // NẾU CÓ THÔNG BÁO TẠM THỜI (TOAST): ƯU TIÊN HIỂN THỊ
+  if (millis() < toastExpire) {
+    u8g2.setFont(u8g2_font_7x14B_tr);
+    u8g2.drawStr(12, 22, toastTitle.c_str());
+    u8g2.setFont(u8g2_font_logisoso20_tr);
+    u8g2.drawStr(16, 52, toastDetail.c_str());
+    u8g2.sendBuffer();
+    return;
+  }
 
   float dispW = (fabs(currentWeight) < ZERO_BAND) ? 0.0f : currentWeight;
   int pcs = 0;
@@ -165,46 +192,15 @@ void updateOLED() {
   float errPercent = 0.0f;
   evaluatePieces(dispW, unitWeight, pcs, hasError, errPercent);
 
-  // --- TRƯỜNG HỢP 1: ĐANG HIỆN THÔNG BÁO VỪA LƯU MẪU (TOAST) ---
-  if (millis() < toastExpire) {
-    u8g2.setFont(u8g2_font_6x10_tr);
-    u8g2.drawStr(12, 14, ">>> THONG BAO <<<");
-    u8g2.drawHLine(0, 18, 128);
-
-    u8g2.setFont(u8g2_font_7x14B_tr);
-    int tw = u8g2.getStrWidth(toastTitle.c_str());
-    u8g2.drawStr((128 - tw) / 2, 36, toastTitle.c_str());
-
-    u8g2.setFont(u8g2_font_logisoso16_tr);
-    int dw = u8g2.getStrWidth(toastDetail.c_str());
-    u8g2.drawStr((128 - dw) / 2, 58, toastDetail.c_str());
-
-    u8g2.sendBuffer();
-    return;
-  }
-
-  // --- NẾU LỖI CẢM BIẾN ---
-  if (!hxReady) {
-    u8g2.setFont(u8g2_font_6x10_tr);
-    u8g2.drawStr(0, 10, SLOT_ID);
-    u8g2.drawStr(10, 40, "-- LOI HX711 --");
-    u8g2.sendBuffer();
-    return;
-  }
-
-  // ==========================================================
-  // MÀN HÌNH 1: KHỐI LƯỢNG TỔNG (TOTAL WEIGHT)
-  // ==========================================================
+  // MÀN HÌNH 1: KHỐI LƯỢNG TỔNG
   if (screenMode == 0) {
-    // Dòng 1: Tiêu đề
     u8g2.setFont(u8g2_font_6x10_tr);
     char header[32];
-    snprintf(header, sizeof(header), "%s | K.LUONG TONG", SLOT_ID);
+    snprintf(header, sizeof(header), "%s | K.LUONG TONG", slot_id);
     u8g2.drawStr(0, 10, header);
     u8g2.drawStr(110, 10, mqttClient.connected() ? "OK" : "!");
     u8g2.drawHLine(0, 13, 128);
 
-    // Dòng 2: Số cân lớn ở giữa
     char wStr[16];
     snprintf(wStr, sizeof(wStr), "%.1f", dispW);
     u8g2.setFont(u8g2_font_logisoso20_tr);
@@ -213,7 +209,6 @@ void updateOLED() {
     u8g2.setFont(u8g2_font_7x14B_tr);
     u8g2.drawStr(104, 42, "g");
 
-    // Dòng 3: Trạng thái & cảnh báo nếu lệch
     u8g2.setFont(u8g2_font_5x8_tr);
     char footer[36];
     if (hasError) {
@@ -223,11 +218,8 @@ void updateOLED() {
     }
     u8g2.drawStr(0, 60, footer);
   }
-  // ==========================================================
-  // MÀN HÌNH 2: SỐ LƯỢNG DỰA TRÊN KHỐI LƯỢNG LƯU (PCS)
-  // ==========================================================
+  // MÀN HÌNH 2: SỐ LƯỢNG (PCS)
   else {
-    // NẾU BỊ LỆCH > 10%: HIỂN THỊ CẢNH BÁO LỖI RÕ RÀNG
     if (hasError) {
       u8g2.setFont(u8g2_font_6x10_tr);
       u8g2.drawStr(2, 10, "! CANH BAO LECH K.L !");
@@ -245,12 +237,10 @@ void updateOLED() {
       snprintf(cmpBuf, sizeof(cmpBuf), "Do:%.0fg != Mau:%.0fg", dispW, unitWeight);
       u8g2.setFont(u8g2_font_5x8_tr);
       u8g2.drawStr(4, 61, cmpBuf);
-    }
-    // NẾU HỢP LỆ (LỆCH <= 10%): HIỂN THỊ SỐ LƯỢNG BÌNH THƯỜNG
-    else {
+    } else {
       u8g2.setFont(u8g2_font_6x10_tr);
       char header[32];
-      snprintf(header, sizeof(header), "%s | SO LUONG", SLOT_ID);
+      snprintf(header, sizeof(header), "%s | SO LUONG", slot_id);
       u8g2.drawStr(0, 10, header);
       u8g2.drawStr(110, 10, mqttClient.connected() ? "OK" : "!");
       u8g2.drawHLine(0, 13, 128);
@@ -276,7 +266,50 @@ void updateOLED() {
 #endif
 
 // ==============================================================================
-// 4. XỬ LÝ 2 NÚT BẤM D4 VÀ D5
+// 5. KÍCH HOẠT CHẾ ĐỘ CẤU HÌNH WIFIMANAGER (WEB CAPTIVE PORTAL)
+// ==============================================================================
+void triggerWiFiConfigPortal() {
+  Serial.println("\n[PORTAL] Kich hoat che do Web Portal cau hinh WiFi & IP...");
+
+  String apName = String("TTG_Scale_") + slot_id;
+
+#if USE_OLED
+  showPortalOLED(apName.c_str(), "192.168.4.1");
+#endif
+
+  WiFiManager wm;
+  wm.setSaveConfigCallback(saveConfigCallback);
+
+  // Thêm 2 tham số tuỳ chỉnh vào trang Web: IP máy tính & Mã vị trí cân
+  WiFiManagerParameter custom_mqtt_server("server", "IP May Tinh Server (MQTT Broker)", mqtt_server, 40);
+  WiFiManagerParameter custom_slot_id("slot", "Ma Vi Tri Can (Slot ID)", slot_id, 16);
+
+  wm.addParameter(&custom_mqtt_server);
+  wm.addParameter(&custom_slot_id);
+
+  // Chờ tối đa 3 phút (180s), nếu không ai cấu hình thì tự khởi động lại
+  wm.setConfigPortalTimeout(180);
+
+  if (wm.startConfigPortal(apName.c_str(), "12345678")) {
+    if (shouldSaveConfig) {
+      strncpy(mqtt_server, custom_mqtt_server.getValue(), sizeof(mqtt_server));
+      strncpy(slot_id, custom_slot_id.getValue(), sizeof(slot_id));
+      prefs.putString("mqtt_ip", mqtt_server);
+      prefs.putString("slot_id", slot_id);
+      Serial.printf("[CONFIG] Da luu vao Flash: MQTT=%s | Slot=%s\n", mqtt_server, slot_id);
+    }
+    Serial.println("[CONFIG] Cau hinh thanh cong! Khoi dong lai...");
+    delay(1000);
+    ESP.restart();
+  } else {
+    Serial.println("[PORTAL] Het gio cho, khoi dong lai...");
+    delay(500);
+    ESP.restart();
+  }
+}
+
+// ==============================================================================
+// 6. XỬ LÝ 2 NÚT BẤM D4 VÀ D5
 // ==============================================================================
 void handleButtons() {
   unsigned long now = millis();
@@ -290,7 +323,6 @@ void handleButtons() {
     static int btnSaveState = HIGH;
     if (readSave != btnSaveState) {
       btnSaveState = readSave;
-      // Khi nhấn nút xuống (LOW)
       if (btnSaveState == LOW) {
         float curW = (fabs(currentWeight) < ZERO_BAND) ? 0.0f : currentWeight;
         if (curW >= 2.0f) {
@@ -300,7 +332,7 @@ void handleButtons() {
 
           toastTitle = "DA LUU MAU:";
           toastDetail = String(unitWeight, 1) + " g";
-          toastExpire = now + 1800; // Hiện thông báo 1.8 giây
+          toastExpire = now + 1800;
         } else {
           Serial.println(">> [BTN D4] Can dang trong (<= 1g), khong the luu!");
           toastTitle = "CAN DANG TRONG!";
@@ -312,7 +344,7 @@ void handleButtons() {
   }
   lastBtnSave = readSave;
 
-  // --- NÚT D5: CHUYỂN ĐỔI MÀN HÌNH (WEIGHT <-> PCS) ---
+  // --- NÚT D5: NHẤN NHANH ĐỔI MÀN HÌNH | NHẤN GIỮ 3S VÀO WIFIMANAGER ---
   int readMode = digitalRead(BTN_MODE_PIN);
   if (readMode != lastBtnMode) {
     lastDebounceMode = now;
@@ -321,26 +353,89 @@ void handleButtons() {
     static int btnModeState = HIGH;
     if (readMode != btnModeState) {
       btnModeState = readMode;
-      // Khi nhấn nút xuống (LOW)
+
+      // Nút vừa được nhấn xuống
       if (btnModeState == LOW) {
-        screenMode = (screenMode == 0) ? 1 : 0;
-        Serial.printf(">> [BTN D5] Chuyen man hinh sang Mode %d (%s)\n",
-                      screenMode, screenMode == 0 ? "KHOI LUONG" : "SO LUONG PCS");
+        btnModePressStart = now;
+        btnModeHolding = true;
+      } 
+      // Nút vừa được nhả ra
+      else {
+        if (btnModeHolding) {
+          unsigned long holdDuration = now - btnModePressStart;
+          btnModeHolding = false;
+
+          // Nếu nhả ra trước 3s -> Chuyển màn hình bình thường
+          if (holdDuration < 3000) {
+            screenMode = (screenMode == 0) ? 1 : 0;
+            Serial.printf(">> [BTN D5] Chuyen man hinh sang Mode %d (%s)\n",
+                          screenMode, screenMode == 0 ? "KHOI LUONG" : "SO LUONG PCS");
+          }
+        }
       }
     }
   }
+
+  // Kiểm tra nếu đang giữ nút D5 liên tục trên 3 giây -> Kích hoạt WiFiManager!
+  if (btnModeHolding && (now - btnModePressStart >= 3000)) {
+    btnModeHolding = false;
+    Serial.println("\n>> [BTN D5] PHAT HIEN NHAN GIU 3S! Chuyen sang che do Cai Dat WiFi...");
+    triggerWiFiConfigPortal();
+  }
+
   lastBtnMode = readMode;
 }
 
 // ==============================================================================
-// 5. KẾT NỐI WIFI VÀ MQTT
+// 7. KẾT NỐI WIFI VÀ MQTT
 // ==============================================================================
 void setupWiFi() {
-  Serial.print("Connecting to WiFi: ");
-  Serial.println(WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.println("[WIFI] Dang ket noi WiFi da luu...");
+
+#if USE_OLED
+  u8g2.clearBuffer();
+  u8g2.setFont(u8g2_font_7x14B_tr);
+  u8g2.drawStr(12, 16, "[ TAP TAKE GO ]");
+  u8g2.drawHLine(0, 20, 128);
+  u8g2.setFont(u8g2_font_6x10_tr);
+  u8g2.drawStr(0, 36, "Dang ket noi WiFi...");
+  u8g2.setFont(u8g2_font_5x8_tr);
+  u8g2.drawStr(0, 52, "Giu nut D5 3s de");
+  u8g2.drawStr(0, 62, "doi WiFi / IP may tinh");
+  u8g2.sendBuffer();
+#endif
+
+  WiFiManager wm;
+  wm.setSaveConfigCallback(saveConfigCallback);
+
+  WiFiManagerParameter custom_mqtt_server("server", "IP May Tinh Server (MQTT Broker)", mqtt_server, 40);
+  WiFiManagerParameter custom_slot_id("slot", "Ma Vi Tri Can (Slot ID)", slot_id, 16);
+
+  wm.addParameter(&custom_mqtt_server);
+  wm.addParameter(&custom_slot_id);
+
+  // Nếu mất mạng hoặc WiFi lạ, bật AP trong 120s cho người dùng cài đặt
+  wm.setConfigPortalTimeout(120);
+
+  String apName = String("TTG_Scale_") + slot_id;
+  bool connected = wm.autoConnect(apName.c_str(), "12345678");
+
+  if (!connected) {
+    Serial.println("[WIFI] Khong ket noi duoc WiFi. Chay tiep o che do offline/USB...");
+  } else {
+    Serial.printf("[WIFI] Da ket noi thanh cong! IP ESP32: %s\n", WiFi.localIP().toString().c_str());
+  }
+
+  if (shouldSaveConfig) {
+    strncpy(mqtt_server, custom_mqtt_server.getValue(), sizeof(mqtt_server));
+    strncpy(slot_id, custom_slot_id.getValue(), sizeof(slot_id));
+    prefs.putString("mqtt_ip", mqtt_server);
+    prefs.putString("slot_id", slot_id);
+    Serial.printf("[CONFIG] Da luu cau hinh vao Flash: MQTT=%s | Slot=%s\n", mqtt_server, slot_id);
+  }
 }
 
 void ensureMQTTConnected() {
@@ -351,8 +446,8 @@ void ensureMQTTConnected() {
   if (now - lastMqttRetry < 2000) return;
   lastMqttRetry = now;
 
-  String clientId = String("TTG_Scale_") + SLOT_ID + "_" + String(random(0xffff), HEX);
-  Serial.printf("[MQTT] Connecting to broker %s:%d as %s...\n", MQTT_SERVER, MQTT_PORT, clientId.c_str());
+  String clientId = String("TTG_Scale_") + slot_id + "_" + String(random(0xffff), HEX);
+  Serial.printf("[MQTT] Connecting to broker %s:%d as %s...\n", mqtt_server, MQTT_PORT, clientId.c_str());
 
   if (mqttClient.connect(clientId.c_str())) {
     Serial.println("[MQTT] Connected successfully! Ready to stream real-time data.");
@@ -362,7 +457,7 @@ void ensureMQTTConnected() {
 }
 
 // ==============================================================================
-// 6. GỬI DỮ LIỆU CÂN LÊN MQTT (< 50ms)
+// 8. GỬI DỮ LIỆU CÂN LÊN MQTT (< 50ms)
 // ==============================================================================
 void publishWeightData(float weight, bool stable) {
   if (!mqttClient.connected()) return;
@@ -377,11 +472,11 @@ void publishWeightData(float weight, bool stable) {
   if (hasError) {
     snprintf(payload, sizeof(payload),
              "{\"slot_id\":\"%s\",\"weight\":%.1f,\"pcs\":0,\"error\":\"weight_mismatch\",\"diff_pct\":%.1f,\"stable\":%s}",
-             SLOT_ID, dispW, errPercent, stable ? "true" : "false");
+             slot_id, dispW, errPercent, stable ? "true" : "false");
   } else {
     snprintf(payload, sizeof(payload),
              "{\"slot_id\":\"%s\",\"weight\":%.1f,\"pcs\":%d,\"stable\":%s}",
-             SLOT_ID, dispW, pcs, stable ? "true" : "false");
+             slot_id, dispW, pcs, stable ? "true" : "false");
   }
 
   mqttClient.publish(MQTT_TOPIC, payload);
@@ -398,7 +493,7 @@ void publishWeightData(float weight, bool stable) {
 }
 
 // ==============================================================================
-// 7. LỆNH SERIAL HIỆU CHUẨN (Gõ qua Serial Monitor 115200 baud)
+// 9. LỆNH SERIAL HIỆU CHUẨN (Gõ qua Serial Monitor 115200 baud)
 // ==============================================================================
 void handleSerialCommands() {
   if (!Serial.available()) return;
@@ -407,109 +502,56 @@ void handleSerialCommands() {
   if (cmd.length() == 0) return;
 
   if (cmd == "t" || cmd == "TARE" || cmd == "t1" || cmd == "t2" || cmd == "t3") {
-    // Trừ bì (về 0)
     if (hxReady) {
       scale.wait_ready_timeout(500);
       scale.tare(5);
       currentWeight = 0;
       winCount = 0;
-      Serial.printf("{\"event\":\"tare_ok\",\"slot_id\":\"%s\"}\n", SLOT_ID);
+      Serial.printf("{\"event\":\"tare_ok\",\"slot_id\":\"%s\"}\n", slot_id);
       publishWeightData(0.0f, true);
     } else {
       Serial.println("{\"error\":\"hx711_not_ready\"}");
     }
   } else if (cmd.startsWith("c ") || cmd.startsWith("c1 ") || cmd.startsWith("c2 ") || cmd.startsWith("c3 ")) {
-    // Hiệu chuẩn thông minh: c 391, c 48...
     int spaceIdx = cmd.indexOf(' ');
     float knownGrams = cmd.substring(spaceIdx + 1).toFloat();
     if (knownGrams > 0 && hxReady) {
       float calculatedFactor = 0.0f;
-
-      // ƯU TIÊN 1: Nếu trên bàn cân đang có vật hiển thị (> 5g) và calFactor hợp lệ,
-      // tính trực tiếp theo tỷ lệ co giãn để đưa về đúng knownGrams ngay lập tức!
       if (fabs(currentWeight) >= 5.0f && calFactor >= 50.0f) {
         calculatedFactor = calFactor * (currentWeight / knownGrams);
-        Serial.printf(">> [CALIB RATIO] Cu: %.1fg (factor %.2f) -> Moi: %.1fg => Factor moi: %.2f\n",
-                      currentWeight, calFactor, knownGrams, calculatedFactor);
       } else {
-        // ƯU TIÊN 2: Đọc trực tiếp ADC từ cảm biến với số mẫu nhỏ (3 mẫu) để không bị timeout
-        scale.wait_ready_timeout(600);
-        float rawVal = scale.get_value(3);
+        scale.set_scale(1.0f);
+        scale.wait_ready_timeout(500);
+        float rawVal = scale.get_units(10);
         calculatedFactor = rawVal / knownGrams;
       }
 
-      if (fabs(calculatedFactor) < 50.0f || isnan(calculatedFactor) || isinf(calculatedFactor)) {
-        Serial.println("{\"error\":\"He so khong hop le! Hay nhac vat ra -> go 't' -> dat vat 391g len -> go 'c 391'\"}");
-        return;
+      if (fabs(calculatedFactor) > 5.0f) {
+        calFactor = fabs(calculatedFactor);
+        scale.set_scale(calFactor);
+        prefs.putFloat("cal", calFactor);
+        currentWeight = knownGrams;
+        Serial.printf("{\"event\":\"cal_ok\",\"slot_id\":\"%s\",\"cal\":%.2f,\"weight\":%.1f}\n",
+                      slot_id, calFactor, knownGrams);
+        publishWeightData(knownGrams, true);
+      } else {
+        Serial.println("{\"error\":\"cal_failed_value_too_small\"}");
       }
-
-      calFactor = calculatedFactor;
-      scale.set_scale(calFactor);
-      prefs.putFloat("cal", calFactor);
-
-      // Tự động cập nhật luôn Khối lượng mẫu đơn vị để tắt cảnh báo lệch mẫu 10%
-      unitWeight = knownGrams;
-      prefs.putFloat("unit_w", unitWeight);
-
-      Serial.printf("{\"event\":\"calib_ok\",\"slot_id\":\"%s\",\"factor\":%.2f,\"weight\":%.1f}\n", SLOT_ID, calFactor, knownGrams);
-      currentWeight = knownGrams;
-      winCount = 0;
-      publishWeightData(knownGrams, true);
-    } else {
-      Serial.println("{\"error\":\"invalid_weight_parameter\"}");
     }
-  } else if (cmd.startsWith("cal ") || cmd.startsWith("factor ")) {
-    // Đặt thẳng hệ số hiệu chuẩn: ví dụ "cal 423.0"
-    int spaceIdx = cmd.indexOf(' ');
-    float newFac = cmd.substring(spaceIdx + 1).toFloat();
-    if (newFac >= 50.0f) {
-      calFactor = newFac;
-      scale.set_scale(calFactor);
-      prefs.putFloat("cal", calFactor);
-      Serial.printf("{\"event\":\"cal_factor_set\",\"factor\":%.2f}\n", calFactor);
-      winCount = 0;
-    }
-  } else if (cmd.startsWith("u ") || cmd.startsWith("unit ")) {
-    // Đặt khối lượng mẫu qua Serial: ví dụ gõ "u 48"
-    int spaceIdx = cmd.indexOf(' ');
-    float newUnit = cmd.substring(spaceIdx + 1).toFloat();
-    if (newUnit > 0) {
-      unitWeight = newUnit;
-      prefs.putFloat("unit_w", unitWeight);
-      Serial.printf("{\"event\":\"unit_weight_updated\",\"unit_weight\":%.1f}\n", unitWeight);
-    }
-  } else if (cmd == "r") {
-    // Reset về mặc định 420.0
-    calFactor = DEFAULT_CAL_FACTOR;
-    scale.set_scale(calFactor);
-    prefs.putFloat("cal", calFactor);
-    currentWeight = 0;
-    winCount = 0;
-    Serial.println("{\"event\":\"reset_calib_default\",\"factor\":420.0}");
-    publishWeightData(0.0f, true);
-  } else if (cmd == "i") {
-    // In thông tin trạng thái
-    Serial.printf("[INFO] Slot: %s | Weight: %.1fg | UnitWeight: %.1fg | Mode: %s | Factor: %.2f | WiFi: %s | MQTT: %s\n",
-                  SLOT_ID, currentWeight, unitWeight, screenMode == 0 ? "K.LUONG" : "SO LUONG", calFactor,
-                  WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "DISCONNECTED",
-                  mqttClient.connected() ? "CONNECTED" : "OFFLINE");
+  } else if (cmd == "r" || cmd == "RESET" || cmd == "WIFI_CONFIG") {
+    // Lệnh gõ qua USB Serial để mở cấu hình WiFi
+    triggerWiFiConfigPortal();
   }
 }
 
 // ==============================================================================
-// 8. KHỞI TẠO (SETUP)
+// 10. KHỞI TẠO (SETUP)
 // ==============================================================================
 void setup() {
   Serial.begin(115200);
   delay(150);
 
-  Serial.println("\n========================================================");
-  Serial.printf("  TAP TAKE GO - LOADCELL SCALE SENSOR: %s\n", SLOT_ID);
-  Serial.println("  NUT D4 (GPIO 4): Luu khoi luong mau 1 mon");
-  Serial.println("  NUT D5 (GPIO 5): Chuyen doi Man hinh 1 <-> Man hinh 2");
-  Serial.println("========================================================");
-
-  // 1. Cấu hình chân 2 nút bấm (Kéo trở lên nội bộ INPUT_PULLUP)
+  // 1. Cấu hình chân 2 nút bấm
   pinMode(BTN_SAVE_PIN, INPUT_PULLUP);
   pinMode(BTN_MODE_PIN, INPUT_PULLUP);
 
@@ -520,11 +562,22 @@ void setup() {
   u8g2.begin();
 #endif
 
-  // 3. Khởi tạo bộ nhớ EEPROM lưu hệ số hiệu chuẩn & khối lượng mẫu
+  // 3. Khởi tạo bộ nhớ EEPROM lưu hệ số hiệu chuẩn, IP và Slot ID
   prefs.begin("ttg_scale", false);
   calFactor  = prefs.getFloat("cal", DEFAULT_CAL_FACTOR);
   unitWeight = prefs.getFloat("unit_w", DEFAULT_UNIT_WEIGHT);
-  Serial.printf("[INIT] CalFactor: %.2f | UnitWeight: %.1fg\n", calFactor, unitWeight);
+
+  String savedMqtt = prefs.getString("mqtt_ip", DEFAULT_MQTT_SERVER);
+  String savedSlot = prefs.getString("slot_id", DEFAULT_SLOT_ID);
+  strncpy(mqtt_server, savedMqtt.c_str(), sizeof(mqtt_server));
+  strncpy(slot_id, savedSlot.c_str(), sizeof(slot_id));
+
+  Serial.println("\n========================================================");
+  Serial.printf("  TAP TAKE GO - LOADCELL SCALE SENSOR: %s\n", slot_id);
+  Serial.printf("  MQTT SERVER IP: %s\n", mqtt_server);
+  Serial.println("  NUT D4 (GPIO 4): Luu khoi luong mau 1 mon");
+  Serial.println("  NUT D5 (GPIO 5): Nhan nhanh doi man hinh | GIU 3S CAI WIFI");
+  Serial.println("========================================================");
 
   // 4. Khởi tạo chân HX711
   pinMode(HX711_SCK_PIN, OUTPUT);
@@ -543,14 +596,16 @@ void setup() {
     Serial.println("[HX711] Sensor NOT DETECTED! Please check wiring.");
   }
 
-  // 5. Kết nối WiFi & MQTT
+  // 5. Kết nối WiFi qua WiFiManager (Tự phát AP nếu chưa có mạng)
   setupWiFi();
-  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+
+  // 6. Cấu hình MQTT
+  mqttClient.setServer(mqtt_server, MQTT_PORT);
   mqttClient.setBufferSize(256);
 }
 
 // ==============================================================================
-// 9. VÒNG LẶP CHÍNH (LOOP)
+// 11. VÒNG LẶP CHÍNH (LOOP)
 // ==============================================================================
 void loop() {
   unsigned long now = millis();
@@ -602,7 +657,7 @@ void loop() {
   bool stableChanged = (isStable != lastSentStable);
   bool heartbeatDue  = (now - lastSendTime >= 3000);
 
-  if ((weightMoved || stableChanged) && (now - lastSendTime >= 80) || heartbeatDue) {
+  if (((weightMoved || stableChanged) && (now - lastSendTime >= 80)) || heartbeatDue) {
     publishWeightData(currentWeight, isStable);
   }
 

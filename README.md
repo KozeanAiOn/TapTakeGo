@@ -92,6 +92,8 @@ Backend đã tích hợp sẵn một **MQTT Broker (Aedes)** chạy trên cổng
   ```
 
 ### 4. Các tài liệu hướng dẫn chi tiết
+- **[Hướng Dẫn Cài Đặt Trên Máy Mới](docs/guides/HUONG_DAN_CAI_DAT_MAY_MOI.md)**
+- **[Hướng Dẫn Cài Đặt Cổng Vào RFID RC522](docs/guides/HUONG_DAN_CAI_DAT_RFID_GATE.md)**
 - **[Hướng Dẫn Kết Nối Phần Cứng IoT](docs/guides/HUONG_DAN_KET_NOI_PHAN_CUNG_IOT.md)**
 - **[Hướng Dẫn Triển Khai Lên Server / Docker](docs/guides/HUONG_DAN_DEPLOY_LEN_SERVER.md)**
 - **[Tài liệu & Hồ sơ khoa học SF2026](docs/README.md)**
@@ -114,10 +116,12 @@ tap-take-go/
 │   ├── scripts/                # Dịch vụ Camera AI streaming (camera_ai_service.py)
 │   └── src/                    # API Routes, Database store & Business Services
 ├── firmware/                   # Mã nguồn nạp vi điều khiển ESP32 (Arduino C++)
-│   └── ESP32_Loadcell_MQTT/    # Code đọc Loadcell HX711, thẻ RFID RC522 và MQTT
+│   ├── ESP32_Loadcell_MQTT_v1/ # Code đọc Loadcell HX711 (Bản v1: Wi-Fi cố định trong code)
+│   ├── ESP32_Loadcell_MQTT_v2/ # Code đọc Loadcell HX711 (Bản v2: Tự phát Web Portal cấu hình)
+│   └── ESP32_RFID_Gate/        # Code đọc thẻ RFID RC522 điều khiển mở cổng
 ├── tools/                      # Công cụ cầu nối phần cứng (bridge-usb-scale.ps1)
 ├── docs/                       # Toàn bộ tài liệu hướng dẫn và bài báo khoa học SF2026
-│   ├── guides/                 # Hướng dẫn deploy server & kết nối IoT
+│   ├── guides/                 # Hướng dẫn cài máy mới, RFID Gate, WiFiManager & deploy
 │   └── research_paper/         # Bài báo khoa học, Slide PPTX/PDF và Rebuttal
 ├── CAI_DAT_LAN_DAU.bat         # Cài đặt tự động thư viện và build dự án
 ├── CHAY_HE_THONG.bat           # Khởi động toàn bộ Web, API & MQTT Broker (tự mở trình duyệt)
