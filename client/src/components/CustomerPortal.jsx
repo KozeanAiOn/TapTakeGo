@@ -287,7 +287,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           </div>
           <div className="bg-white p-1.5 rounded-xl shadow-sm">
             <img 
-              src={`https://api.qrserver.com/v1/create-qr-code/?size=60x60&data=${currentUser?.rfid_card_id || 'DEMO'}`}
+              src={`/api/settings/qr-image?text=${encodeURIComponent(currentUser?.rfid_card_id || 'DEMO')}`}
               alt="QR Card"
               className="w-10 h-10 object-contain rounded-lg"
             />
@@ -355,9 +355,12 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
             </h3>
             <button
               onClick={() => currentUser && loadCustomerData(currentUser)}
-              className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 font-semibold"
+              disabled={loading}
+              className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 font-semibold disabled:opacity-50 transition"
+              title="Cập nhật giỏ hàng và trạng thái mới nhất từ hệ thống"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {loading ? 'Đang làm mới...' : 'Làm mới'}
             </button>
           </div>
 
@@ -606,14 +609,11 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                   </p>
 
                   <div className="bg-white p-3 rounded-2xl shadow-xl border-2 border-blue-500/40">
-                    {qrInfo?.vietQrUrl ? (
+                    {qrInfo?.base64QR || qrInfo?.vietQrUrl ? (
                       <img 
-                        src={qrInfo.vietQrUrl} 
+                        src={qrInfo.base64QR || qrInfo.vietQrUrl} 
                         alt="VietQR" 
                         className="w-48 h-48 object-contain rounded-xl"
-                        onError={(e) => {
-                          if (qrInfo.base64QR) e.target.src = qrInfo.base64QR;
-                        }}
                       />
                     ) : (
                       <div className="w-48 h-48 bg-slate-100 flex items-center justify-center text-slate-400 text-xs">

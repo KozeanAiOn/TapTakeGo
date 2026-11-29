@@ -20,7 +20,7 @@ let aiConfig = {
   product_imgsz: 640
 };
 
-const PYTHON_PATH = 'C:\\yolo_shelf\\.venv\\Scripts\\python.exe';
+const PYTHON_PATH = process.env.PYTHON_PATH || 'C:\\yolo_shelf\\.venv\\Scripts\\python.exe';
 const SCRIPT_PATH = path.join(__dirname, '../../scripts/camera_ai_service.py');
 
 // Helper to query python service via HTTP

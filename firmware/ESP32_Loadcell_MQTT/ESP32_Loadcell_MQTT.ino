@@ -31,11 +31,11 @@
 const char* SLOT_ID = "KH1_1";
 
 // Cấu hình mạng WiFi
-const char* WIFI_SSID     = "Minh Hien";    // <-- Tên WiFi của bạn
-const char* WIFI_PASSWORD = "Khongbiet";    // <-- Mật khẩu WiFi của bạn
+const char* WIFI_SSID     = "11111111";    // <-- Tên WiFi của bạn
+const char* WIFI_PASSWORD = "homnaytest7";    // <-- Mật khẩu WiFi của bạn
 
 // Địa chỉ IP của máy tính đang chạy Backend Tap Take Go Server
-const char* MQTT_SERVER   = "192.168.1.110"; // <-- IP máy tính của bạn (cổng 1883)
+const char* MQTT_SERVER   = "10.21.190.61"; // <-- IP máy tính của bạn (cổng 1883)
 const int   MQTT_PORT     = 1883;
 const char* MQTT_TOPIC    = "store/sensor/weight";
 
@@ -419,28 +419,55 @@ void handleSerialCommands() {
       Serial.println("{\"error\":\"hx711_not_ready\"}");
     }
   } else if (cmd.startsWith("c ") || cmd.startsWith("c1 ") || cmd.startsWith("c2 ") || cmd.startsWith("c3 ")) {
-    // Hiệu chuẩn: c 48, c 500...
+    // Hiệu chuẩn thông minh: c 391, c 48...
     int spaceIdx = cmd.indexOf(' ');
     float knownGrams = cmd.substring(spaceIdx + 1).toFloat();
     if (knownGrams > 0 && hxReady) {
-      scale.wait_ready_timeout(1000);
-      long rawVal = scale.get_value(10);
-      float calculatedFactor = (float)rawVal / knownGrams;
+      float calculatedFactor = 0.0f;
 
-      if (fabs(calculatedFactor) < 50.0f) {
-        Serial.println("{\"error\":\"He so qua nho! Hay nhac vat ra -> go 't' -> dat vat 48g len -> go 'c 48'\"}");
+      // ƯU TIÊN 1: Nếu trên bàn cân đang có vật hiển thị (> 5g) và calFactor hợp lệ,
+      // tính trực tiếp theo tỷ lệ co giãn để đưa về đúng knownGrams ngay lập tức!
+      if (fabs(currentWeight) >= 5.0f && calFactor >= 50.0f) {
+        calculatedFactor = calFactor * (currentWeight / knownGrams);
+        Serial.printf(">> [CALIB RATIO] Cu: %.1fg (factor %.2f) -> Moi: %.1fg => Factor moi: %.2f\n",
+                      currentWeight, calFactor, knownGrams, calculatedFactor);
+      } else {
+        // ƯU TIÊN 2: Đọc trực tiếp ADC từ cảm biến với số mẫu nhỏ (3 mẫu) để không bị timeout
+        scale.wait_ready_timeout(600);
+        float rawVal = scale.get_value(3);
+        calculatedFactor = rawVal / knownGrams;
+      }
+
+      if (fabs(calculatedFactor) < 50.0f || isnan(calculatedFactor) || isinf(calculatedFactor)) {
+        Serial.println("{\"error\":\"He so khong hop le! Hay nhac vat ra -> go 't' -> dat vat 391g len -> go 'c 391'\"}");
         return;
       }
 
       calFactor = calculatedFactor;
       scale.set_scale(calFactor);
       prefs.putFloat("cal", calFactor);
-      Serial.printf("{\"event\":\"calib_ok\",\"slot_id\":\"%s\",\"factor\":%.2f}\n", SLOT_ID, calFactor);
+
+      // Tự động cập nhật luôn Khối lượng mẫu đơn vị để tắt cảnh báo lệch mẫu 10%
+      unitWeight = knownGrams;
+      prefs.putFloat("unit_w", unitWeight);
+
+      Serial.printf("{\"event\":\"calib_ok\",\"slot_id\":\"%s\",\"factor\":%.2f,\"weight\":%.1f}\n", SLOT_ID, calFactor, knownGrams);
       currentWeight = knownGrams;
       winCount = 0;
       publishWeightData(knownGrams, true);
     } else {
       Serial.println("{\"error\":\"invalid_weight_parameter\"}");
+    }
+  } else if (cmd.startsWith("cal ") || cmd.startsWith("factor ")) {
+    // Đặt thẳng hệ số hiệu chuẩn: ví dụ "cal 423.0"
+    int spaceIdx = cmd.indexOf(' ');
+    float newFac = cmd.substring(spaceIdx + 1).toFloat();
+    if (newFac >= 50.0f) {
+      calFactor = newFac;
+      scale.set_scale(calFactor);
+      prefs.putFloat("cal", calFactor);
+      Serial.printf("{\"event\":\"cal_factor_set\",\"factor\":%.2f}\n", calFactor);
+      winCount = 0;
     }
   } else if (cmd.startsWith("u ") || cmd.startsWith("unit ")) {
     // Đặt khối lượng mẫu qua Serial: ví dụ gõ "u 48"

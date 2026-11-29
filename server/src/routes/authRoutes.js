@@ -134,9 +134,9 @@ router.get('/customers-monitoring', (req, res) => {
       // Determine real-time presence
       const isInStore = !!activeCart || customer.is_in_store === true || store.data.activeGate.activeShopperId === customer._id;
 
-      // Find user order history
+      // Find user order history (strictly for this user ID)
       const userOrders = store.data.orders.filter(
-        (o) => o.user_id === customer._id || o.phone_number === customer.phone_number
+        (o) => o.user_id === customer._id
       );
 
       const totalSpent = userOrders
@@ -258,9 +258,9 @@ router.get('/profile/:id', (req, res) => {
 
   const isInStore = !!activeCart || user.is_in_store === true || store.data.activeGate.activeShopperId === user._id;
 
-  // Order history
+  // Order history (strictly for this user ID)
   const userOrders = store.data.orders.filter(
-    (o) => o.user_id === user._id || o.phone_number === user.phone_number
+    (o) => o.user_id === user._id
   );
 
   res.json({

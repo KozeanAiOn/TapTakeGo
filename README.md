@@ -26,8 +26,8 @@ Dự án website và hệ thống IoT cho mô hình cửa hàng tiện lợi th�
 ## 🚀 CÁCH KHỞI ĐỘNG NHANH
 
 ### Cách 1: Chạy file Batch (Khuyên dùng trên Windows)
-- Nhấp đúp chuột vào file `start.bat` trong thư mục gốc.
-- Mở trình duyệt truy cập: **`http://localhost:5000`**
+- Nhấp đúp chuột vào file **`CHAY_HE_THONG.bat`** trong thư mục gốc.
+- Hệ thống sẽ tự động khởi động Backend, MQTT Broker và tự động mở trình duyệt truy cập: **`http://localhost:5000`**
 
 ### Cách 2: Chạy qua dòng lệnh Terminal
 ```bash
@@ -90,6 +90,40 @@ Backend đã tích hợp sẵn một **MQTT Broker (Aedes)** chạy trên cổng
   ```json
   { "command": "OPEN", "order_code": "TTG1234", "duration_ms": 5000 }
   ```
+
+### 4. Các tài liệu hướng dẫn chi tiết
+- **[Hướng Dẫn Kết Nối Phần Cứng IoT](docs/guides/HUONG_DAN_KET_NOI_PHAN_CUNG_IOT.md)**
+- **[Hướng Dẫn Triển Khai Lên Server / Docker](docs/guides/HUONG_DAN_DEPLOY_LEN_SERVER.md)**
+- **[Tài liệu & Hồ sơ khoa học SF2026](docs/README.md)**
+
+---
+
+## 📂 CẤU TRÚC THƯ MỤC DỰ ÁN
+
+```
+tap-take-go/
+├── ai/                         # Module AI Vision, YOLOv11 & Tracking khách hàng
+│   ├── models/                 # Mô hình AI tối ưu nhất (best.pt, yolo11n, pose, Re-ID)
+│   ├── tracking/               # Scripts theo dõi khách hàng và tương tác kệ
+│   └── dataset_tools/          # Công cụ tiền xử lý dữ liệu và dataset
+├── client/                     # Giao diện Web Frontend (React + Vite + Tailwind CSS)
+│   ├── dist/                   # Bản build hoàn chỉnh chạy trực tiếp với backend
+│   └── src/                    # Mã nguồn các Portal (Khách hàng, Kiosk, Quản trị, Giả lập)
+├── server/                     # Backend Node.js Express + MQTT Broker + Socket.IO
+│   ├── data/                   # Cơ sở dữ liệu JSON lưu trữ cục bộ (store.json)
+│   ├── scripts/                # Dịch vụ Camera AI streaming (camera_ai_service.py)
+│   └── src/                    # API Routes, Database store & Business Services
+├── firmware/                   # Mã nguồn nạp vi điều khiển ESP32 (Arduino C++)
+│   └── ESP32_Loadcell_MQTT/    # Code đọc Loadcell HX711, thẻ RFID RC522 và MQTT
+├── tools/                      # Công cụ cầu nối phần cứng (bridge-usb-scale.ps1)
+├── docs/                       # Toàn bộ tài liệu hướng dẫn và bài báo khoa học SF2026
+│   ├── guides/                 # Hướng dẫn deploy server & kết nối IoT
+│   └── research_paper/         # Bài báo khoa học, Slide PPTX/PDF và Rebuttal
+├── CAI_DAT_LAN_DAU.bat         # Cài đặt tự động thư viện và build dự án
+├── CHAY_HE_THONG.bat           # Khởi động toàn bộ Web, API & MQTT Broker (tự mở trình duyệt)
+├── CHAY_CAU_NOI_USB_CAN.bat    # Khởi động cầu nối đọc cân tải trọng qua USB Serial
+└── PUSH_LEN_GITHUB.bat         # Đẩy toàn bộ mã nguồn lên GitHub (1 click)
+```
 
 ---
 

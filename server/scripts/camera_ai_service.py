@@ -22,19 +22,26 @@ except ImportError as err:
     print("Please ensure C:\\yolo_shelf\\.venv is used.")
     sys.exit(1)
 
-# Model Paths
+# Model Paths - Check local project models first, then fallback to external workspace
+PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
+LOCAL_MODELS_DIR = PROJECT_DIR / "ai" / "models"
 YOLO_SHELF_DIR = Path(r"C:\yolo_shelf\Shelf_AI_v5 - Copy")
-PRODUCTS_MODEL_PATH = YOLO_SHELF_DIR / "models" / "products_best.pt"
-if not PRODUCTS_MODEL_PATH.is_file():
-    alt = Path(r"C:\yolo_shelf\shelf_friend_quickstart\best.pt")
-    if alt.is_file():
-        PRODUCTS_MODEL_PATH = alt
 
-PERSON_MODEL_PATH = YOLO_SHELF_DIR / "models" / "yolo11n.pt"
-if not PERSON_MODEL_PATH.is_file():
-    alt = Path(r"C:\yolo_shelf\shelf_friend_quickstart\yolo11n.pt")
-    if alt.is_file():
-        PERSON_MODEL_PATH = alt
+if (LOCAL_MODELS_DIR / "best.pt").is_file():
+    PRODUCTS_MODEL_PATH = LOCAL_MODELS_DIR / "best.pt"
+elif (LOCAL_MODELS_DIR / "products_best.pt").is_file():
+    PRODUCTS_MODEL_PATH = LOCAL_MODELS_DIR / "products_best.pt"
+elif (YOLO_SHELF_DIR / "models" / "products_best.pt").is_file():
+    PRODUCTS_MODEL_PATH = YOLO_SHELF_DIR / "models" / "products_best.pt"
+else:
+    PRODUCTS_MODEL_PATH = Path(r"C:\yolo_shelf\shelf_friend_quickstart\best.pt")
+
+if (LOCAL_MODELS_DIR / "yolo11n.pt").is_file():
+    PERSON_MODEL_PATH = LOCAL_MODELS_DIR / "yolo11n.pt"
+elif (YOLO_SHELF_DIR / "models" / "yolo11n.pt").is_file():
+    PERSON_MODEL_PATH = YOLO_SHELF_DIR / "models" / "yolo11n.pt"
+else:
+    PERSON_MODEL_PATH = Path(r"C:\yolo_shelf\shelf_friend_quickstart\yolo11n.pt")
 
 class AIState:
     def __init__(self):

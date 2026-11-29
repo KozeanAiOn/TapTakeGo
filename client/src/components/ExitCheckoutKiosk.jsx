@@ -436,14 +436,11 @@ export default function ExitCheckoutKiosk() {
 
           {/* QR Container */}
           <div className="bg-white p-3.5 rounded-3xl shadow-2xl border-4 border-blue-500/30 animate-pulse-glow max-w-[280px]">
-            {qrInfo?.vietQrUrl ? (
+            {qrInfo?.base64QR || qrInfo?.vietQrUrl ? (
               <img
-                src={qrInfo.vietQrUrl}
+                src={qrInfo.base64QR || qrInfo.vietQrUrl}
                 alt="VietQR Code"
                 className="w-64 h-64 object-contain rounded-2xl"
-                onError={(e) => {
-                  if (qrInfo.base64QR) e.target.src = qrInfo.base64QR;
-                }}
               />
             ) : (
               <div className="w-64 h-64 bg-slate-100 flex items-center justify-center text-slate-400 text-sm">

@@ -36,7 +36,9 @@ import {
   CheckCircle2,
   Activity,
   Wifi,
-  CreditCard
+  CreditCard,
+  GitBranch,
+  UploadCloud
 } from 'lucide-react';
 
 export default function AdminPortal() {
@@ -162,6 +164,12 @@ export default function AdminPortal() {
     address: ''
   });
 
+  // Git Push State
+  const [gitStatus, setGitStatus] = useState({ changedFiles: [], lastCommit: '', clean: true });
+  const [gitCommitMsg, setGitCommitMsg] = useState('');
+  const [gitPushing, setGitPushing] = useState(false);
+  const [gitMsg, setGitMsg] = useState('');
+
   useEffect(() => {
     fetchAll();
 
@@ -241,6 +249,8 @@ export default function AdminPortal() {
       fetchGateState();
       const interval = setInterval(fetchGateState, 3000);
       return () => clearInterval(interval);
+    } else if (activeTab === 'settings') {
+      fetchGitStatus();
     }
   }, [activeTab]);
 
@@ -1057,6 +1067,39 @@ export default function AdminPortal() {
       fetchSettings();
     } catch (err) {
       alert(err.message);
+    }
+  };
+
+  const fetchGitStatus = async () => {
+    try {
+      const res = await apiFetch('/settings/git-status');
+      if (res.success) {
+        setGitStatus(res);
+      }
+    } catch (e) {
+      console.warn('Lỗi kiểm tra git:', e);
+    }
+  };
+
+  const handleGitPush = async () => {
+    setGitPushing(true);
+    setGitMsg('Đang đẩy mã nguồn lên GitHub...');
+    try {
+      const res = await apiFetch('/settings/git-push', {
+        method: 'POST',
+        body: JSON.stringify({ message: gitCommitMsg || undefined })
+      });
+      if (res.success) {
+        setGitMsg('✅ ' + (res.message || 'Đã đẩy lên GitHub thành công!'));
+        setGitCommitMsg('');
+        fetchGitStatus();
+      } else {
+        setGitMsg('❌ ' + (res.message || 'Không thể đẩy lên GitHub'));
+      }
+    } catch (e) {
+      setGitMsg('❌ Lỗi: ' + e.message);
+    } finally {
+      setGitPushing(false);
     }
   };
 
@@ -2159,6 +2202,89 @@ export default function AdminPortal() {
               <Save className="w-4 h-4" /> Lưu Cấu Hình Ngân Hàng
             </button>
           </form>
+
+          {/* GIT SYNC CARD */}
+          <div className="mt-8 pt-6 border-t border-slate-200">
+            <div className="flex items-center justify-between mb-4">
+              <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                <GitBranch className="w-5 h-5 text-purple-600" />
+                Đồng Bộ Mã Nguồn Lên GitHub
+              </h4>
+              <button
+                type="button"
+                onClick={fetchGitStatus}
+                className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 transition"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Kiểm tra
+              </button>
+            </div>
+
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 mb-4 text-xs font-mono space-y-1.5">
+              <div className="text-slate-500 font-sans font-semibold">Repository Remote:</div>
+              <div className="text-purple-700 font-bold break-all bg-purple-50/50 p-2 rounded-lg border border-purple-100">
+                https://github.com/KozeanAiOn/TapTakeGo.git
+              </div>
+              {gitStatus.lastCommit && (
+                <div className="text-slate-600 pt-1">
+                  Commit gần nhất: <span className="font-semibold text-slate-900">{gitStatus.lastCommit}</span>
+                </div>
+              )}
+              <div className="pt-1 flex items-center gap-2 font-sans font-bold">
+                Trạng thái:
+                {gitStatus.clean ? (
+                  <span className="text-emerald-600 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Thư mục sạch, không có thay đổi chờ commit
+                  </span>
+                ) : (
+                  <span className="text-amber-600 flex items-center gap-1">
+                    <Activity className="w-3.5 h-3.5" /> Có {gitStatus.changedFiles?.length || 0} tệp tin đã thay đổi
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">Ghi chú commit (Tùy chọn):</label>
+                <input
+                  type="text"
+                  value={gitCommitMsg}
+                  onChange={(e) => setGitCommitMsg(e.target.value)}
+                  placeholder="VD: Cập nhật hệ thống Tap Take Go..."
+                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGitPush}
+                disabled={gitPushing}
+                className={`w-full py-3 rounded-xl text-sm font-bold shadow-md transition flex items-center justify-center gap-2 ${
+                  gitPushing 
+                    ? 'bg-purple-400 cursor-not-allowed text-white' 
+                    : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white active:scale-[0.99]'
+                }`}
+              >
+                {gitPushing ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    Đang đẩy lên GitHub...
+                  </>
+                ) : (
+                  <>
+                    <UploadCloud className="w-4 h-4" />
+                    Đẩy Lên GitHub Ngay (Git Push)
+                  </>
+                )}
+              </button>
+
+              {gitMsg && (
+                <div className={`p-3 rounded-xl text-xs font-semibold ${gitMsg.startsWith('✅') ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200'}`}>
+                  {gitMsg}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

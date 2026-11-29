@@ -22,7 +22,12 @@ def face_owner(face, people):
 class FaceFeatures:
     def __init__(self, model_dir=None):
         import cv2
-        root = Path(model_dir) if model_dir else Path(__file__).parent / 'face_models'
+        if model_dir:
+            root = Path(model_dir)
+        elif (Path(__file__).parent / 'face_models').is_dir():
+            root = Path(__file__).parent / 'face_models'
+        else:
+            root = Path(__file__).parent.parent / 'models' / 'face_models'
         detector = root / 'face_detection_yunet_2026may.onnx'
         recognizer = root / 'face_recognition_sface_2021dec.onnx'
         for path in (detector, recognizer):

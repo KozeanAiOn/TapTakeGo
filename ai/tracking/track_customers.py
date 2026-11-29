@@ -8,8 +8,9 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-# Reuse installed libraries and model weights, never the old application code.
-sys.path.insert(0, str(ROOT / '.deps'))
+MODELS_DIR = ROOT.parent / 'models'
+if (ROOT / '.deps').is_dir():
+    sys.path.insert(0, str(ROOT / '.deps'))
 from customer_identity import Person
 from face_customer_identity import FaceCustomerManager
 
@@ -46,15 +47,20 @@ def parse_args():
     p.add_argument('--source', default='0', help='Camera number or local video path')
     p.add_argument('--backend', choices=('auto', 'dshow', 'msmf'), default='auto')
     p.add_argument('--device', default='auto', help='auto, cpu, or CUDA device number such as 0')
-    p.add_argument('--weights', default=r'C:\yolo_shelf\yolo11n.pt')
+    weights_def = str(MODELS_DIR / 'yolo11n.pt') if (MODELS_DIR / 'yolo11n.pt').is_file() else r'C:\yolo_shelf\yolo11n.pt'
+    pose_def = str(MODELS_DIR / 'yolo11n-pose.pt') if (MODELS_DIR / 'yolo11n-pose.pt').is_file() else r'C:\yolo_shelf\yolo11n-pose.pt'
+    prod_def = str(MODELS_DIR / 'best.pt') if (MODELS_DIR / 'best.pt').is_file() else r'C:\yolo_shelf\runs\vnproducts\coca_v3_30\weights\best.pt'
+    reid_def = str(MODELS_DIR / 'yolo26n-reid.onnx') if (MODELS_DIR / 'yolo26n-reid.onnx').is_file() else str(ROOT / 'yolo26n-reid.onnx')
+
+    p.add_argument('--weights', default=weights_def)
     p.add_argument('--shelf', action='store_true', help='Enable pose, products and interaction candidates')
-    p.add_argument('--pose-weights', default=r'C:\yolo_shelf\yolo11n-pose.pt')
-    p.add_argument('--product-weights', default=r'C:\yolo_shelf\runs\vnproducts\coca_v3_30\weights\best.pt')
+    p.add_argument('--pose-weights', default=pose_def)
+    p.add_argument('--product-weights', default=prod_def)
     p.add_argument('--product-imgsz', type=int, default=960,
                    help='Product inference size, independent of person pose; try 1280 for distant items')
     p.add_argument('--shelf-roi', nargs=4, type=float, metavar=('X1','Y1','X2','Y2'),
                    help='Shelf rectangle normalized to 0..1; alternatively press S in the window')
-    p.add_argument('--reid', default=str(ROOT / 'yolo26n-reid.onnx'))
+    p.add_argument('--reid', default=reid_def)
     p.add_argument('--imgsz', type=int, default=640)
     p.add_argument('--stable-seconds', type=float, default=0.6)
     p.add_argument('--min-frames', type=int, default=5)
