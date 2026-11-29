@@ -1,5 +1,6 @@
 """New multi-customer camera app. Run with --help for camera/replay options."""
 import argparse
+import ctypes
 from dataclasses import asdict
 from datetime import datetime
 import json
@@ -8,14 +9,13 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
-MODELS_DIR = ROOT.parent / 'models'
-if (ROOT / '.deps').is_dir():
-    sys.path.insert(0, str(ROOT / '.deps'))
+# Reuse installed libraries and model weights, never the old application code.
+sys.path.insert(0, str(ROOT / '.deps'))
 from customer_identity import Person
 from face_customer_identity import FaceCustomerManager
 
 
-def open_capture(source, backend='auto'):
+def open_capture(source, backend='auto', width=None, height=None):
     """Check actual camera frames, not just whether its driver opens."""
     import cv2
     live = isinstance(source, int)
@@ -28,6 +28,9 @@ def open_capture(source, backend='auto'):
         if not cap.isOpened():
             cap.release()
             continue
+        if live and width is not None:
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         # Virtual cameras may open successfully while supplying black frames.
         for _ in range(3 if live else 1):
             ok, frame = cap.read()
@@ -47,20 +50,21 @@ def parse_args():
     p.add_argument('--source', default='0', help='Camera number or local video path')
     p.add_argument('--backend', choices=('auto', 'dshow', 'msmf'), default='auto')
     p.add_argument('--device', default='auto', help='auto, cpu, or CUDA device number such as 0')
-    weights_def = str(MODELS_DIR / 'yolo11n.pt') if (MODELS_DIR / 'yolo11n.pt').is_file() else r'C:\yolo_shelf\yolo11n.pt'
-    pose_def = str(MODELS_DIR / 'yolo11n-pose.pt') if (MODELS_DIR / 'yolo11n-pose.pt').is_file() else r'C:\yolo_shelf\yolo11n-pose.pt'
-    prod_def = str(MODELS_DIR / 'best.pt') if (MODELS_DIR / 'best.pt').is_file() else r'C:\yolo_shelf\runs\vnproducts\coca_v3_30\weights\best.pt'
-    reid_def = str(MODELS_DIR / 'yolo26n-reid.onnx') if (MODELS_DIR / 'yolo26n-reid.onnx').is_file() else str(ROOT / 'yolo26n-reid.onnx')
+    MODELS_DIR = (ROOT / 'models') if (ROOT / 'models').is_dir() else (ROOT.parent / 'models')
+    weights_path = str(MODELS_DIR / 'yolo11n.pt') if (MODELS_DIR / 'yolo11n.pt').is_file() else r'C:\yolo_shelf\Shelf_AI_v5_camera_fix_05\models\yolo11n.pt'
+    pose_path = str(MODELS_DIR / 'yolo11n-pose.pt') if (MODELS_DIR / 'yolo11n-pose.pt').is_file() else r'C:\yolo_shelf\Shelf_AI_v5_camera_fix_05\models\yolo11n-pose.pt'
+    prod_path = str(MODELS_DIR / 'products_best.pt') if (MODELS_DIR / 'products_best.pt').is_file() else (str(MODELS_DIR / 'best.pt') if (MODELS_DIR / 'best.pt').is_file() else r'C:\yolo_shelf\Shelf_AI_v5_camera_fix_05\models\products_best.pt')
+    reid_path = str(MODELS_DIR / 'yolo26n-reid.onnx') if (MODELS_DIR / 'yolo26n-reid.onnx').is_file() else str(ROOT / 'yolo26n-reid.onnx')
 
-    p.add_argument('--weights', default=weights_def)
+    p.add_argument('--weights', default=weights_path)
     p.add_argument('--shelf', action='store_true', help='Enable pose, products and interaction candidates')
-    p.add_argument('--pose-weights', default=pose_def)
-    p.add_argument('--product-weights', default=prod_def)
+    p.add_argument('--pose-weights', default=pose_path)
+    p.add_argument('--product-weights', default=prod_path)
     p.add_argument('--product-imgsz', type=int, default=960,
                    help='Product inference size, independent of person pose; try 1280 for distant items')
     p.add_argument('--shelf-roi', nargs=4, type=float, metavar=('X1','Y1','X2','Y2'),
                    help='Shelf rectangle normalized to 0..1; alternatively press S in the window')
-    p.add_argument('--reid', default=reid_def)
+    p.add_argument('--reid', default=reid_path)
     p.add_argument('--imgsz', type=int, default=640)
     p.add_argument('--stable-seconds', type=float, default=0.6)
     p.add_argument('--min-frames', type=int, default=5)
@@ -71,7 +75,15 @@ def parse_args():
     p.add_argument('--max-frames', type=int, default=0)
     p.add_argument('--output', default=str(ROOT / 'customer_runs'))
     p.add_argument('--preview-out', help='Save the last annotated image')
-    return p.parse_args()
+    p.add_argument('--camera-width', type=int)
+    p.add_argument('--camera-height', type=int)
+    p.add_argument('--fullscreen', action='store_true')
+    args = p.parse_args()
+    if (args.camera_width is None) != (args.camera_height is None):
+        p.error('Specify both --camera-width and --camera-height')
+    if args.camera_width is not None and min(args.camera_width, args.camera_height) < 1:
+        p.error('Camera dimensions must be positive')
+    return args
 
 
 def main():
@@ -93,7 +105,11 @@ def main():
     reid_device = f'cuda:{device}' if device.isdecimal() else device
     source = int(args.source) if args.source.isdecimal() else args.source
     live = isinstance(source, int)
-    cap, first_frame, camera_api = open_capture(source, args.backend)
+    cap, first_frame, camera_api = open_capture(source, args.backend, args.camera_width, args.camera_height)
+    if live:
+        height, width = first_frame.shape[:2]
+        requested = f'{args.camera_width}x{args.camera_height}' if args.camera_width else 'driver default'
+        print(f'[CAMERA] Requested: {requested} | Received: {width}x{height} | Backend: {cap.getBackendName()}')
 
     log, annotated = None, None
     frame_count, active_frames = 0, 0
@@ -142,6 +158,27 @@ def main():
         black_frames = 0
         last_action, last_action_time = '', -1e9
         window = 'Customer IDs + Pose + Products' if shelf else 'Customer IDs - New'
+        # Use the original V5 preview size with room for the status bar.
+        # This only changes the VIEW, not model inference sizes or customer IDs.
+        try:
+            screen_w = ctypes.windll.user32.GetSystemMetrics(0)
+            screen_h = ctypes.windll.user32.GetSystemMetrics(1)
+            if screen_w <= 0 or screen_h <= 0:
+                raise ValueError('Unknown display size')
+        except (AttributeError, OSError, ValueError):
+            screen_w, screen_h = 1600, 900
+        frame_h, frame_w = first_frame.shape[:2]
+        window_scale = min(1.0, 1280/frame_w, 800/frame_h,
+                           screen_w*0.92/frame_w, (screen_h*0.85-30)/frame_h)
+        view_w = max(1, round(frame_w*window_scale))
+        view_h = max(1, round(frame_h*window_scale)) + 30
+        fullscreen = args.fullscreen
+        show_info, show_raw = True, False
+        if not args.headless:
+            cv2.namedWindow(window, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+            cv2.resizeWindow(window, view_w, view_h)
+            if fullscreen:
+                cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
         while True:
             if first_frame is not None:
                 ok, raw, first_frame = True, first_frame, None
@@ -206,7 +243,7 @@ def main():
                 if d.status == 'UNCERTAIN' and d.score is not None:
                     label += f' | match {d.score:.2f}'
                 cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-                label_y = max(150 if shelf else 85, y1-8)
+                label_y = max(22, y1-8)
                 if shelf:
                     (tw,th),_ = cv2.getTextSize(label,cv2.FONT_HERSHEY_SIMPLEX,0.65,2)
                     cv2.rectangle(annotated,(max(0,x1),label_y-th-5),(max(0,x1)+tw+5,label_y+5),(25,25,25),-1)
@@ -216,22 +253,38 @@ def main():
             last_wall = wall
             lines = [f'{"v5 SHELF" if shelf else "v4 FACE"} | People: {len(people)} | Assigned: {active_count} | Customers: {len(manager.customers)} | FPS: {fps:.1f}',
                      'Look at camera for 1 second on first entry and return',
-                     'S: select shelf | Q / Esc: quit' if shelf else 'Q / Esc: quit']
+                     'S: select shelf | F: full screen | Q / Esc: quit' if shelf else 'F: full screen | Q / Esc: quit']
             if shelf:
                 lines.append(f'Products: {len(interactions)} | Actions are candidates only')
                 if shelf.roi is None:
                     lines.append('Select shelf with S for possible TAKE / RETURN')
                 elif now-last_action_time<4:
                     lines.append(last_action)
-            cv2.rectangle(annotated, (0, 0), (annotated.shape[1], 24*len(lines)+4), (25, 25, 25), -1)
-            for i, line in enumerate(lines):
-                cv2.putText(annotated, line, (12, 22+i*23), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255,255,255), 2)
             key = -1
             if not args.headless:
-                h, w = annotated.shape[:2]
-                scale = min(1.0, 1280/w, 800/h)
-                cv2.imshow(window, cv2.resize(annotated, None, fx=scale, fy=scale))
+                image = raw if show_raw else annotated
+                h, w = image.shape[:2]
+                vw, vh = (screen_w, screen_h) if fullscreen else (view_w, view_h)
+                status = ' | '.join([lines[0], *lines[3:]])
+                bar = 30 if show_info else 0
+                scale = min(vw/w, (vh-bar)/h)
+                view = cv2.resize(image, (max(1,round(w*scale)), max(1,round(h*scale))))
+                if show_info:
+                    view = cv2.copyMakeBorder(view, 0, bar, 0, 0, cv2.BORDER_CONSTANT)
+                    tw = cv2.getTextSize(status, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 1)[0][0]
+                    font = 0.55 * min(1, (view.shape[1]-8)/max(tw,1))
+                    cv2.putText(view, status, (4, view.shape[0]-9), cv2.FONT_HERSHEY_SIMPLEX,
+                                max(0.1,font), (255,255,255), 1, cv2.LINE_AA)
+                cv2.imshow(window, view)
                 key = cv2.waitKey(1) & 0xff
+            if key in (ord('h'), ord('H')):
+                show_info = not show_info
+            if key in (ord('v'), ord('V')):
+                show_raw = not show_raw
+            if key in (ord('f'), ord('F')) and not args.headless:
+                fullscreen = not fullscreen
+                cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN,
+                                      cv2.WINDOW_FULLSCREEN if fullscreen else cv2.WINDOW_NORMAL)
             if key in (ord('q'), ord('Q'), 27):
                 break
             if shelf and key in (ord('s'),ord('S')):

@@ -19,18 +19,21 @@ try:
     from ultralytics import YOLO
 except ImportError as err:
     print(f"[FATAL] Missing required library: {err}")
-    print("Please ensure C:\\yolo_shelf\\.venv is used.")
+    print("Please ensure tap-take-go/ai/.venv is used.")
     sys.exit(1)
 
 # Model Paths - Check local project models first, then fallback to external workspace
 PROJECT_DIR = Path(__file__).resolve().parent.parent.parent
 LOCAL_MODELS_DIR = PROJECT_DIR / "ai" / "models"
+YOLO_V5_DIR = Path(r"C:\yolo_shelf\Shelf_AI_v5_camera_fix_05")
 YOLO_SHELF_DIR = Path(r"C:\yolo_shelf\Shelf_AI_v5 - Copy")
 
-if (LOCAL_MODELS_DIR / "best.pt").is_file():
-    PRODUCTS_MODEL_PATH = LOCAL_MODELS_DIR / "best.pt"
-elif (LOCAL_MODELS_DIR / "products_best.pt").is_file():
+if (LOCAL_MODELS_DIR / "products_best.pt").is_file():
     PRODUCTS_MODEL_PATH = LOCAL_MODELS_DIR / "products_best.pt"
+elif (LOCAL_MODELS_DIR / "best.pt").is_file():
+    PRODUCTS_MODEL_PATH = LOCAL_MODELS_DIR / "best.pt"
+elif (YOLO_V5_DIR / "models" / "products_best.pt").is_file():
+    PRODUCTS_MODEL_PATH = YOLO_V5_DIR / "models" / "products_best.pt"
 elif (YOLO_SHELF_DIR / "models" / "products_best.pt").is_file():
     PRODUCTS_MODEL_PATH = YOLO_SHELF_DIR / "models" / "products_best.pt"
 else:
@@ -38,6 +41,8 @@ else:
 
 if (LOCAL_MODELS_DIR / "yolo11n.pt").is_file():
     PERSON_MODEL_PATH = LOCAL_MODELS_DIR / "yolo11n.pt"
+elif (YOLO_V5_DIR / "models" / "yolo11n.pt").is_file():
+    PERSON_MODEL_PATH = YOLO_V5_DIR / "models" / "yolo11n.pt"
 elif (YOLO_SHELF_DIR / "models" / "yolo11n.pt").is_file():
     PERSON_MODEL_PATH = YOLO_SHELF_DIR / "models" / "yolo11n.pt"
 else:

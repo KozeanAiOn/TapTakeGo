@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import http from 'http';
+import fs from 'fs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -20,7 +21,9 @@ let aiConfig = {
   product_imgsz: 640
 };
 
-const PYTHON_PATH = process.env.PYTHON_PATH || 'C:\\yolo_shelf\\.venv\\Scripts\\python.exe';
+const localVenvPython = path.resolve(__dirname, '../../../ai/.venv/Scripts/python.exe');
+const fallbackPython = 'C:\\yolo_shelf\\.venv\\Scripts\\python.exe';
+const PYTHON_PATH = process.env.PYTHON_PATH || (fs.existsSync(localVenvPython) ? localVenvPython : (fs.existsSync(fallbackPython) ? fallbackPython : 'python'));
 const SCRIPT_PATH = path.join(__dirname, '../../scripts/camera_ai_service.py');
 
 // Helper to query python service via HTTP
