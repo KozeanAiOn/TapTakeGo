@@ -36,7 +36,7 @@
 
 // Cấu hình mạng mặc định (dùng khi chưa cài đặt qua Web Portal)
 const char* DEFAULT_SLOT_ID     = "KH1_1";
-const char* DEFAULT_MQTT_SERVER = "192.168.137.1"; // IP Hotspot máy tính mặc định hoặc IP LAN
+const char* DEFAULT_MQTT_SERVER = "192.168.1.179"; // IP LAN may tinh server hien tai
 const int   MQTT_PORT           = 1883;
 const char* MQTT_TOPIC          = "store/sensor/weight";
 
@@ -443,7 +443,7 @@ void ensureMQTTConnected() {
   if (mqttClient.connected()) return;
 
   unsigned long now = millis();
-  if (now - lastMqttRetry < 2000) return;
+  if (now - lastMqttRetry < 5000) return;
   lastMqttRetry = now;
 
   String clientId = String("TTG_Scale_") + slot_id + "_" + String(random(0xffff), HEX);
@@ -538,9 +538,20 @@ void handleSerialCommands() {
         Serial.println("{\"error\":\"cal_failed_value_too_small\"}");
       }
     }
-  } else if (cmd == "r" || cmd == "RESET" || cmd == "WIFI_CONFIG") {
+  } else if (cmd == "r" || cmd == "RESET" || cmd == "WIFI_CONFIG" || cmd == "wifi" || cmd == "portal") {
     // Lệnh gõ qua USB Serial để mở cấu hình WiFi
     triggerWiFiConfigPortal();
+  } else if (cmd.startsWith("ip ")) {
+    String newIp = cmd.substring(3);
+    newIp.trim();
+    if (newIp.length() > 6) {
+      strncpy(mqtt_server, newIp.c_str(), sizeof(mqtt_server));
+      prefs.putString("mqtt_ip", mqtt_server);
+      Serial.printf("[CONFIG] Da cap nhat IP MQTT qua Serial: %s. Dang ket noi lai...\n", mqtt_server);
+      mqttClient.disconnect();
+      mqttClient.setServer(mqtt_server, MQTT_PORT);
+      ensureMQTTConnected();
+    }
   }
 }
 
@@ -602,6 +613,7 @@ void setup() {
   // 6. Cấu hình MQTT
   mqttClient.setServer(mqtt_server, MQTT_PORT);
   mqttClient.setBufferSize(256);
+  espClient.setTimeout(1); // Tránh nghẽn CPU khi chưa kết nối được máy chủ
 }
 
 // ==============================================================================

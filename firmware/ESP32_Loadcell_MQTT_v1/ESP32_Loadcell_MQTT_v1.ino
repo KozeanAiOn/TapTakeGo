@@ -32,11 +32,11 @@
 const char* SLOT_ID = "KH1_1";
 
 // Cấu hình mạng WiFi
-const char* WIFI_SSID     = "11111111";    // <-- Tên WiFi của bạn
-const char* WIFI_PASSWORD = "homnaytest7";    // <-- Mật khẩu WiFi của bạn
+const char* WIFI_SSID     = "Minh Hien";    // <-- Tên WiFi của bạn
+const char* WIFI_PASSWORD = "Khongbiet";    // <-- Mật khẩu WiFi của bạn
 
 // Địa chỉ IP của máy tính đang chạy Backend Tap Take Go Server
-const char* MQTT_SERVER   = "10.21.190.61"; // <-- IP máy tính của bạn (cổng 1883)
+const char* MQTT_SERVER   = "192.168.1.179"; // <-- IP máy tính của bạn (cổng 1883)
 const int   MQTT_PORT     = 1883;
 const char* MQTT_TOPIC    = "store/sensor/weight";
 
@@ -548,6 +548,7 @@ void setup() {
   setupWiFi();
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
   mqttClient.setBufferSize(256);
+  espClient.setTimeout(1);
 }
 
 // ==============================================================================

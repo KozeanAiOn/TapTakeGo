@@ -1749,7 +1749,8 @@ export default function AdminPortal() {
                       const liveTelemetry = sensorReadings[slot.slot_id];
                       const hasLiveSensor = Boolean(liveTelemetry || slot.last_sensor_at);
                       const isScaleStable = liveTelemetry?.stable ?? slot.scale_stable ?? true;
-                      const displayWeight = Number(slot.current_total_weight || 0).toLocaleString('vi-VN', {
+                      const currentWeightVal = liveTelemetry?.weight !== undefined ? liveTelemetry.weight : slot.current_total_weight;
+                      const displayWeight = Number(currentWeightVal || 0).toLocaleString('vi-VN', {
                         maximumFractionDigits: 1
                       });
 
@@ -1830,7 +1831,9 @@ export default function AdminPortal() {
                               <div>
                                 <span className="text-[10px] text-slate-500 block font-medium">Ước tính SL</span>
                                 <strong className="text-xs font-mono font-black text-emerald-600">
-                                  {slot.estimated_quantity || 0} món
+                                  {liveTelemetry?.pcs !== undefined && liveTelemetry?.pcs !== null
+                                    ? liveTelemetry.pcs
+                                    : (slot.estimated_quantity || 0)} món
                                 </strong>
                               </div>
                             </div>
