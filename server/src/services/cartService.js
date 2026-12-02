@@ -1,5 +1,6 @@
 import store from '../db/store.js';
 import { generateVietQR } from './qrService.js';
+import { resolveShopperFromCamera } from '../routes/aiRoutes.js';
 
 let ioInstance = null;
 let mqttPublishFn = null;
@@ -207,6 +208,38 @@ async function applyCartItemDelta({
     targetUser = store.data.users.find(
       (u) => u._id === targetUserId || u.rfid_card_id === targetUserId || u.phone_number === targetUserId
     );
+  }
+
+  // Consult Camera AI first whenever no explicit targetUserId was given
+  if (!targetUser) {
+    const camRes = await resolveShopperFromCamera(product, deltaUnits);
+    if (camRes.matched && camRes.user) {
+      targetUser = camRes.user;
+    } else if (camRes.cameraOnline && camRes.strictReject && deltaUnits > 0) {
+      // Camera AI is online but could not identify who took the item -> refuse to bill wrong customer
+      emitRealtime('scale_camera_unmatched', {
+        product_name: product?.name,
+        deltaUnits,
+        message: camRes.message
+      });
+      return {
+        updated: false,
+        reason: camRes.message || 'Camera AI chưa xác định được khách hàng nào lấy sản phẩm'
+      };
+    }
+  }
+
+  // When returning an item (deltaUnits < 0) without a camera match, return it from the customer who actually holds that product
+  if (!targetUser && deltaUnits < 0) {
+    const holderCart = store.data.virtualCarts.find(
+      (c) =>
+        (c.status === 'Shopping' || c.status === 'Checkout_Pending') &&
+        Array.isArray(c.items) &&
+        c.items.some((i) => i.product_id === product._id && i.quantity > 0)
+    );
+    if (holderCart) {
+      targetUser = store.data.users.find((u) => u._id === holderCart.user_id) || null;
+    }
   }
 
   if (!targetUser && store.data.activeGate.activeShopperId) {
@@ -498,7 +531,8 @@ export async function handleAbsoluteWeightReading({
     slot: enrichedSlot,
     telemetry,
     deltaUnits: cartResult.updated ? deltaUnits : 0,
-    cartUpdated: Boolean(cartResult.updated)
+    cartUpdated: Boolean(cartResult.updated),
+    reason: cartResult.reason || null
   };
 }
 

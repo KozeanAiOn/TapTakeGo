@@ -224,12 +224,19 @@ export default function AdminPortal() {
       }
     };
 
+    const onScaleCameraUnmatched = (payload) => {
+      if (payload?.message) {
+        setStatusMsg(payload.message);
+      }
+    };
+
     socket.on('shelf_updated', onShelfUpdated);
     socket.on('sensor_reading', onSensorReading);
     socket.on('payment_success', onPaymentSuccess);
     socket.on('cart_updated', onCartUpdated);
     socket.on('users_status_updated', onUsersUpdated);
     socket.on('gate_scan_event', onGateScan);
+    socket.on('scale_camera_unmatched', onScaleCameraUnmatched);
 
     return () => {
       socket.off('shelf_updated', onShelfUpdated);
@@ -238,6 +245,7 @@ export default function AdminPortal() {
       socket.off('cart_updated', onCartUpdated);
       socket.off('users_status_updated', onUsersUpdated);
       socket.off('gate_scan_event', onGateScan);
+      socket.off('scale_camera_unmatched', onScaleCameraUnmatched);
       usbKeepReadingRef.current = false;
       if (usbReaderRef.current) {
         usbReaderRef.current.cancel().catch(() => {});
@@ -544,11 +552,11 @@ export default function AdminPortal() {
     }
   };
 
-  const saveAiCustomerLabel = async (customerId, customerName) => {
+  const saveAiCustomerLabel = async (customerId, customerName, userId = null) => {
     try {
       const res = await apiFetch('/ai/label-customer', {
         method: 'POST',
-        body: JSON.stringify({ customer_id: customerId, customer_name: customerName })
+        body: JSON.stringify({ customer_id: customerId, customer_name: customerName, user_id: userId })
       });
       if (res && res.success) {
         setAiState((prev) => ({
@@ -3482,14 +3490,17 @@ export default function AdminPortal() {
                                   value=""
                                   onChange={(e) => {
                                     if (e.target.value) {
-                                      saveAiCustomerLabel(cid, e.target.value);
+                                      const picked = customers.find((u) => u._id === e.target.value);
+                                      if (picked) {
+                                        saveAiCustomerLabel(cid, picked.name, picked._id);
+                                      }
                                     }
                                   }}
                                   className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:outline-none"
                                 >
                                   <option value="">-- Hoặc chọn nhanh khách trong hệ thống --</option>
                                   {customers.filter((u) => u.role !== 'admin').map((u) => (
-                                    <option key={u._id} value={u.name}>
+                                    <option key={u._id} value={u._id}>
                                       {u.name} ({u.rfid_card_id || u._id})
                                     </option>
                                   ))}

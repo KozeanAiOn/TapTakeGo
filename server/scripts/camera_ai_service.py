@@ -99,6 +99,7 @@ class AIState:
         self.customers_present = []
         self.customer_labels = {}
         self.recent_interactions = []
+        self.recent_pickup_events = []
         self.last_frame_jpeg = None
         self.frame_counter = 0
         self.last_person_frame_jpeg = None
@@ -903,6 +904,7 @@ def camera_inference_loop():
     last_shelf_hands = []
     hold_candidates = {}
     active_holds = {}
+    pickup_memory = []
     last_interaction_ts = {}
     last_time = time.perf_counter()
     fps_history = []
@@ -926,9 +928,11 @@ def camera_inference_loop():
             last_shelf_hands = []
             hold_candidates.clear()
             active_holds.clear()
+            pickup_memory.clear()
             last_interaction_ts.clear()
             with state.lock:
                 state.recent_interactions.clear()
+                state.recent_pickup_events.clear()
                 state.customers_present = []
                 state.customer_count = 0
                 state.customer_detected = False
@@ -1158,6 +1162,8 @@ def camera_inference_loop():
             # Link hands/wrists detected on Shelf Cam to active customer(s) from Person Cam
             now_wall = time.time()
             frame_touched_keys = set()
+            rx1_px, ry1_px = int(state.shelf_roi[0] * fw), int(state.shelf_roi[1] * fh)
+            rx2_px, ry2_px = int(state.shelf_roi[2] * fw), int(state.shelf_roi[3] * fh)
             if current_dual_cam and last_shelf_hands:
                 for wx, wy, linked_cid, disp in last_shelf_hands:
                     cv2.circle(frame, (wx, wy), 7, (0, 215, 255), -1)
@@ -1191,18 +1197,48 @@ def camera_inference_loop():
                     draw_badge(frame, wrist_badge, wx + 8, wy - 6, badge_bg, (15, 15, 15))
                     if held_name and linked_cid:
                         frame_touched_keys.add((linked_cid, held_name))
+                    if linked_cid and (held_name or (rx1_px <= wx <= rx2_px and ry1_px <= wy <= ry2_px)):
+                        ev_prod = held_name or touched_name or ""
+                        ev_kind = "pickup" if held_name else "reach"
+                        pickup_memory = [
+                            pm for pm in pickup_memory
+                            if not (pm["customer_id"] == linked_cid and pm["product"] == ev_prod and pm["event_type"] == ev_kind)
+                        ]
+                        pickup_memory.insert(0, {
+                            "customer_id": linked_cid,
+                            "display_name": labels_map.get(linked_cid),
+                            "product": ev_prod,
+                            "event_type": ev_kind,
+                            "ts": now_wall,
+                        })
 
             if current_dual_cam:
                 updated_holds = update_hold_state(
                     now_wall, hand_ran, frame_touched_keys, hold_candidates, active_holds, labels_map
                 )
+                for uh in updated_holds:
+                    pickup_memory = [
+                        pm for pm in pickup_memory
+                        if not (pm["customer_id"] == uh["customer_id"] and pm["product"] == uh["product"] and pm["event_type"] == "confirmed_hold")
+                    ]
+                    pickup_memory.insert(0, {
+                        "customer_id": uh["customer_id"],
+                        "display_name": uh.get("display_name"),
+                        "product": uh["product"],
+                        "event_type": "confirmed_hold",
+                        "ts": now_wall,
+                    })
+                pickup_memory = [pm for pm in pickup_memory if (now_wall - pm["ts"]) <= 12.0][:15]
                 with state.lock:
                     state.recent_interactions = updated_holds
-            elif active_holds:
+                    state.recent_pickup_events = list(pickup_memory)
+            elif active_holds or pickup_memory:
                 hold_candidates.clear()
                 active_holds.clear()
+                pickup_memory.clear()
                 with state.lock:
                     state.recent_interactions = []
+                    state.recent_pickup_events = []
 
         # Draw Shelf ROI guideline
         rx1 = int(state.shelf_roi[0] * fw)
@@ -1407,6 +1443,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "customers_present": state.customers_present,
                     "customer_labels": state.customer_labels,
                     "recent_interactions": state.recent_interactions,
+                    "recent_pickup_events": state.recent_pickup_events,
                     "detections_count": len(state.detections),
                     "product_counts": counts,
                     "detections": state.detections[:30],

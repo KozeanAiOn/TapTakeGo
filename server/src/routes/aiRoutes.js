@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
+import store from '../db/store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,6 +13,7 @@ const router = express.Router();
 
 let aiProcess = null;
 let customerLabels = {};
+let customerUserMap = {}; // Maps AI customer_id (e.g. 'C001') -> Store User._id
 let aiConfig = {
   port: 5001,
   source: 1, // Shelf / Product camera (Camo)
@@ -49,6 +51,140 @@ function fetchPythonStatus(port) {
       resolve(null);
     });
   });
+}
+
+// Helper to normalize names for fuzzy matching between AI classes and DB products
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function matchProductRank(aiProdName, dbProdName) {
+  const a = normName(aiProdName);
+  const b = normName(dbProdName);
+  if (!a || !b) return 0;
+  if (a === b) return 2;
+  if (b.includes(a) || a.includes(b)) return 1;
+  return 0;
+}
+
+function mapAiCidToStoreUser(cid, liveStats) {
+  if (!cid) return null;
+  const customers = (store.data.users || []).filter((u) => u.role !== 'admin');
+  if (customers.length === 0) return null;
+
+  const mappedId = customerUserMap[cid];
+  if (mappedId) {
+    const found = customers.find((u) => u._id === mappedId);
+    if (found) return found;
+  }
+
+  const label = (liveStats?.customer_labels?.[cid] || customerLabels[cid] || '').trim();
+  if (label) {
+    const lblNorm = label.toLowerCase();
+    const byName = customers.find(
+      (u) => (u.name || '').toLowerCase().trim() === lblNorm || u.phone_number === label
+    );
+    if (byName) return byName;
+  }
+
+  const inStore = customers.filter((u) => u.is_in_store);
+  if (inStore.length === 1) {
+    return inStore[0];
+  }
+
+  if (inStore.length > 1) {
+    const openVisits = store.data.gateVisits || [];
+    const ordered = inStore.slice().sort((a, b) => {
+      const va = openVisits.find((v) => v.customerId === a._id && !v.exitAt)?.entryAt || a.created_at || '';
+      const vb = openVisits.find((v) => v.customerId === b._id && !v.exitAt)?.entryAt || b.created_at || '';
+      return new Date(va) - new Date(vb);
+    });
+    const numMatch = String(cid).match(/\d+/);
+    const idx = numMatch ? parseInt(numMatch[0], 10) - 1 : -1;
+    if (idx >= 0 && idx < ordered.length) {
+      return ordered[idx];
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolve which in-store customer picked up / returned a product by querying live Camera AI telemetry.
+ * Ensures Person A taking an item is never billed to Person B when Camera AI is running.
+ */
+export async function resolveShopperFromCamera(product, deltaUnits = 1) {
+  const liveStats = await fetchPythonStatus(aiConfig.port);
+  if (!liveStats) {
+    return { cameraOnline: false, matched: false, user: null, strictReject: false };
+  }
+
+  const prodName = product?.name || '';
+  const nowSec = Number(liveStats.timestamp) || Date.now() / 1000;
+  const activeHolds = Array.isArray(liveStats.recent_interactions) ? liveStats.recent_interactions : [];
+  const pickupEvents = (Array.isArray(liveStats.recent_pickup_events) ? liveStats.recent_pickup_events : [])
+    .filter((ev) => !ev.ts || nowSec - Number(ev.ts) <= 10.0)
+    .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+  const present = (Array.isArray(liveStats.customers_present) ? liveStats.customers_present : [])
+    .filter((p) => p.customer_id);
+
+  let aiCid = null;
+
+  // 1. Live active physical holds ("Có cầm")
+  let bestHold = null;
+  let bestHoldRank = -1;
+  for (const h of activeHolds) {
+    if (!h.customer_id) continue;
+    const rank = matchProductRank(h.product, prodName);
+    if (rank > bestHoldRank) {
+      bestHoldRank = rank;
+      bestHold = h;
+    }
+  }
+  if (bestHold && (bestHoldRank > 0 || activeHolds.length === 1)) {
+    aiCid = bestHold.customer_id;
+  }
+
+  // 2. Recent pickup / confirmed_hold events within last 10s
+  if (!aiCid && pickupEvents.length > 0) {
+    const pickups = pickupEvents.filter((e) => e.event_type === 'pickup' || e.event_type === 'confirmed_hold');
+    const exactOrSub = pickups.find((e) => matchProductRank(e.product, prodName) > 0);
+    if (exactOrSub) {
+      aiCid = exactOrSub.customer_id;
+    } else if (pickups.length > 0 && nowSec - Number(pickups[0].ts || 0) <= 8.0) {
+      aiCid = pickups[0].customer_id;
+    } else {
+      const reaches = pickupEvents.filter((e) => e.event_type === 'reach' && nowSec - Number(e.ts || 0) <= 6.0);
+      if (reaches.length > 0) {
+        aiCid = reaches[0].customer_id;
+      }
+    }
+  }
+
+  // 3. Single recognized customer standing alone before the shelf
+  if (!aiCid && present.length === 1) {
+    aiCid = present[0].customer_id;
+  }
+
+  const user = aiCid ? mapAiCidToStoreUser(aiCid, liveStats) : null;
+  if (user) {
+    console.log(`[Scale+Camera] Xác định ${aiCid} -> ${user.name} cho món "${prodName}" (delta=${deltaUnits})`);
+    return { cameraOnline: true, matched: true, aiCid, user, strictReject: false };
+  }
+
+  return {
+    cameraOnline: true,
+    matched: false,
+    aiCid,
+    user: null,
+    strictReject: deltaUnits > 0,
+    reason: 'CAMERA_NO_MATCH',
+    message: `Cân phát hiện nhấc "${prodName}" nhưng Camera AI chưa xác định được khách hàng nào lấy.`
+  };
 }
 
 // 1. GET AI STATUS
@@ -255,9 +391,9 @@ router.post('/control', async (req, res) => {
   }
 });
 
-// 4b. LABEL DETECTED CUSTOMER (e.g. assign C001 -> "Thắng")
+// 4b. LABEL DETECTED CUSTOMER (e.g. assign C001 -> "Thắng" and optional user_id)
 router.post('/label-customer', async (req, res) => {
-  const { customer_id, customer_name } = req.body || {};
+  const { customer_id, customer_name, user_id } = req.body || {};
   const cid = String(customer_id || '').trim();
   const cname = String(customer_name || '').trim();
   if (!cid) {
@@ -265,8 +401,17 @@ router.post('/label-customer', async (req, res) => {
   }
   if (cname) {
     customerLabels[cid] = cname;
+    const matchedUser = user_id
+      ? store.data.users.find((u) => u._id === user_id && u.role !== 'admin')
+      : store.data.users.find((u) => u.role !== 'admin' && (u.name || '').toLowerCase().trim() === cname.toLowerCase());
+    if (matchedUser) {
+      customerUserMap[cid] = matchedUser._id;
+    } else {
+      delete customerUserMap[cid];
+    }
   } else {
     delete customerLabels[cid];
+    delete customerUserMap[cid];
   }
 
   try {
@@ -275,12 +420,13 @@ router.post('/label-customer', async (req, res) => {
     // AI process may not be running yet; label is cached and re-applied on start
   }
 
-  res.json({ success: true, customer_labels: customerLabels });
+  res.json({ success: true, customer_labels: customerLabels, customer_user_map: customerUserMap });
 });
 
 // 4c. RESET CUSTOMER IDS & INTERACTION HISTORY (clears stale IDs like C002/C003)
 router.post('/reset-customers', async (req, res) => {
   Object.keys(customerLabels).forEach((k) => delete customerLabels[k]);
+  Object.keys(customerUserMap).forEach((k) => delete customerUserMap[k]);
   try {
     await forwardControl({ reset_customers: true });
     res.json({ success: true, customer_labels: {}, message: 'Đã làm mới toàn bộ ID khách hàng và lịch sử chạm món.' });

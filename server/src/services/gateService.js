@@ -4,42 +4,12 @@ import { handleCustomerEntry, handleCustomerAtGate, getUserActiveCart, emitRealt
 
 const SCAN_COOLDOWN_MS = 2500; // 2.5s anti-bounce for physical RFID scanner
 
-// Initial test cards from TAP GATE RFID
-const INITIAL_CARDS = [
-  { id: 'C001', name: 'Khách hàng 001', uid: '4F BC 4B 41', phone_number: '0901000001', note: 'Thẻ kiểm thử 01' },
-  { id: 'C002', name: 'Khách hàng 002', uid: 'A8 7C 78 41', phone_number: '0901000002', note: 'Thẻ kiểm thử 02' },
-  { id: 'C003', name: 'Khách hàng 003', uid: '48 75 4B 41', phone_number: '0901000003', note: 'Thẻ kiểm thử 03' },
-  { id: 'C004', name: 'Khách hàng 004', uid: '4E 88 78 41', phone_number: '0901000004', note: 'Thẻ kiểm thử 04' },
-  { id: 'C005', name: 'Khách hàng 005', uid: '9A 8A 77 41', phone_number: '0901000005', note: 'Thẻ kiểm thử 05' }
-];
-
 // Ensure store has gateEvents and gateVisits
 if (!store.data.gateEvents) {
   store.data.gateEvents = [];
 }
 if (!store.data.gateVisits) {
   store.data.gateVisits = [];
-}
-
-// Seed initial cards into store.data.users if missing
-for (const card of INITIAL_CARDS) {
-  const normUid = normalizeUID(card.uid);
-  const exists = store.data.users.find(
-    (u) => normalizeUID(u.rfid_card_id) === normUid || u.phone_number === card.phone_number
-  );
-  if (!exists) {
-    store.data.users.push({
-      _id: 'usr_' + card.id.toLowerCase(),
-      name: card.name,
-      phone_number: card.phone_number,
-      password: '123',
-      rfid_card_id: card.uid,
-      role: 'customer',
-      is_in_store: false,
-      note: card.note,
-      created_at: new Date().toISOString()
-    });
-  }
 }
 store.saveData();
 
