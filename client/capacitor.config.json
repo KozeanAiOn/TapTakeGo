@@ -1,0 +1,12 @@
+{
+  "appId": "com.taptakego.customer",
+  "appName": "Tap Take Go",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

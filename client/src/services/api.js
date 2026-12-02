@@ -1,9 +1,58 @@
 import { io } from 'socket.io-client';
 
-// Dynamic socket URL: uses current hostname so Tailscale / LAN IP works flawlessly
-const SOCKET_URL = window.location.port === '5173'
-  ? `${window.location.protocol}//${window.location.hostname}:5000`
-  : window.location.origin;
+export const DEFAULT_REMOTE_SERVER = 'https://taptakego.tail9f43b5.ts.net';
+const SERVER_STORAGE_KEY = 'ttg_server_url';
+
+export function isNativeApp() {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    window.Capacitor?.isNativePlatform?.() ||
+      window.location.protocol === 'capacitor:' ||
+      window.location.protocol === 'file:'
+  );
+}
+
+export function normalizeServerUrl(raw) {
+  const s = String(raw || '').trim().replace(/\/+$/, '');
+  if (!s) return '';
+  if (/^https?:\/\//i.test(s)) return s;
+  return `https://${s}`;
+}
+
+export function getServerUrl() {
+  if (typeof window === 'undefined') return '';
+  const saved = normalizeServerUrl(localStorage.getItem(SERVER_STORAGE_KEY) || '');
+  if (saved) return saved;
+  return isNativeApp() ? DEFAULT_REMOTE_SERVER : '';
+}
+
+export function setServerUrl(raw) {
+  const clean = normalizeServerUrl(raw);
+  if (clean) {
+    localStorage.setItem(SERVER_STORAGE_KEY, clean);
+  } else {
+    localStorage.removeItem(SERVER_STORAGE_KEY);
+  }
+  return getServerUrl();
+}
+
+export function resolveApiUrl(endpoint) {
+  if (/^https?:\/\//i.test(endpoint)) return endpoint;
+  const base = getServerUrl();
+  if (endpoint.startsWith('/api')) {
+    return `${base}${endpoint}`;
+  }
+  const suffix = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  return `${base}/api${suffix}`;
+}
+
+// Dynamic socket URL: uses configured Server URL in APK, or current host on Web
+const configuredBase = getServerUrl();
+const SOCKET_URL =
+  configuredBase ||
+  (window.location.port === '5173'
+    ? `${window.location.protocol}//${window.location.hostname}:5000`
+    : window.location.origin);
 
 export const socket = io(SOCKET_URL, {
   transports: ['websocket', 'polling'],
@@ -12,7 +61,7 @@ export const socket = io(SOCKET_URL, {
 });
 
 export async function apiFetch(endpoint, options = {}) {
-  const url = endpoint.startsWith('http') ? endpoint : `/api${endpoint}`;
+  const url = resolveApiUrl(endpoint);
   const headers = {
     'Content-Type': 'application/json',
     ...(options.headers || {})

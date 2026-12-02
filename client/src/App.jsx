@@ -1,5 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, socket } from './services/api';
+import {
+  apiFetch,
+  socket,
+  isNativeApp,
+  getServerUrl,
+  setServerUrl,
+  DEFAULT_REMOTE_SERVER,
+  normalizeServerUrl
+} from './services/api';
 import CustomerPortal from './components/CustomerPortal';
 import ExitCheckoutKiosk from './components/ExitCheckoutKiosk';
 import AdminPortal from './components/AdminPortal';
@@ -27,14 +35,28 @@ export default function App() {
     (window.location.pathname.toLowerCase().startsWith('/kiosk') ||
       new URLSearchParams(window.location.search).get('view') === 'kiosk');
 
+  const isApkCustomerApp =
+    typeof window !== 'undefined' &&
+    (isNativeApp() || new URLSearchParams(window.location.search).get('app') === 'customer');
+
   const [currentUser, setCurrentUser] = useState(() => {
     try {
-      const saved = sessionStorage.getItem('ttg_user');
-      return saved ? JSON.parse(saved) : null;
+      const saved = sessionStorage.getItem('ttg_user') || (isApkCustomerApp ? localStorage.getItem('ttg_user') : null);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (isApkCustomerApp && parsed?.role === 'admin') return null;
+        return parsed;
+      }
+      return null;
     } catch {
       return null;
     }
   });
+
+  const [showServerConfigModal, setShowServerConfigModal] = useState(false);
+  const [serverUrlInput, setServerUrlInput] = useState(() => getServerUrl() || DEFAULT_REMOTE_SERVER);
+  const [serverTestStatus, setServerTestStatus] = useState('');
+  const [serverTesting, setServerTesting] = useState(false);
 
   const [currentView, setCurrentView] = useState(() => {
     try {
@@ -87,10 +109,15 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ username: loginId, password: loginPass })
       });
+      if (isApkCustomerApp && res.user?.role === 'admin') {
+        setAuthError('Đây là app dành riêng cho Khách Hàng. Quản lý vui lòng dùng trình duyệt Web.');
+        return;
+      }
       setAuthSuccess('Đăng nhập thành công!');
       setTimeout(() => {
         setCurrentUser(res.user);
         sessionStorage.setItem('ttg_user', JSON.stringify(res.user));
+        if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
         if (res.user.role === 'admin') {
           setCurrentView('admin');
         } else {
@@ -122,6 +149,7 @@ export default function App() {
       setTimeout(() => {
         setCurrentUser(res.user);
         sessionStorage.setItem('ttg_user', JSON.stringify(res.user));
+        if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
         setCurrentView('customer');
       }, 700);
     } catch (err) {
@@ -140,12 +168,106 @@ export default function App() {
   const handleLogout = () => {
     setCurrentUser(null);
     sessionStorage.removeItem('ttg_user');
+    localStorage.removeItem('ttg_user');
     setLoginId('');
     setLoginPass('');
     setAuthError('');
     setAuthSuccess('');
     setAuthTab('login');
   };
+
+  const handleTestAndSaveServer = async (e) => {
+    e.preventDefault();
+    const clean = normalizeServerUrl(serverUrlInput);
+    if (!clean) {
+      setServerTestStatus('Vui lòng nhập đường dẫn máy chủ hợp lệ (VD: https://taptakego.tail9f43b5.ts.net)');
+      return;
+    }
+    setServerTesting(true);
+    setServerTestStatus('Đang kiểm tra kết nối...');
+    try {
+      const resp = await fetch(`${clean}/api/health`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.status) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      setServerUrl(clean);
+      setServerTestStatus('✓ Kết nối thành công! Đang áp dụng...');
+      setTimeout(() => window.location.reload(), 500);
+    } catch (err) {
+      setServerTestStatus(`⚠️ Chưa kết nối được (${err.message}). Vẫn lưu URL? Bấm "Lưu trực tiếp".`);
+    } finally {
+      setServerTesting(false);
+    }
+  };
+
+  const handleSaveServerDirect = () => {
+    const clean = normalizeServerUrl(serverUrlInput);
+    if (!clean) return;
+    setServerUrl(clean);
+    window.location.reload();
+  };
+
+  const serverConfigModal = showServerConfigModal ? (
+    <div className="fixed inset-0 z-[100] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+      <form
+        onSubmit={handleTestAndSaveServer}
+        className="bg-white text-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
+            <Settings className="w-5 h-5 text-blue-600" />
+            Đổi Địa Chỉ Server (Tailscale / LAN)
+          </h3>
+          <button
+            type="button"
+            onClick={() => { setShowServerConfigModal(false); setServerTestStatus(''); }}
+            className="text-slate-400 hover:text-slate-700 font-bold px-2 py-1"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div>
+          <label className="text-xs font-bold text-slate-700 block mb-1">URL Máy Chủ Backend</label>
+          <input
+            type="url"
+            required
+            value={serverUrlInput}
+            onChange={(e) => setServerUrlInput(e.target.value)}
+            placeholder="https://taptakego.tail9f43b5.ts.net"
+            className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+          <p className="text-[11px] text-slate-500 mt-1.5">
+            Khi chuyển sang domain Tailscale hoặc IP mới, bạn chỉ cần nhập lại link ở đây mà không cần cài lại file APK.
+          </p>
+        </div>
+
+        {serverTestStatus && (
+          <div className="p-2.5 rounded-xl bg-slate-100 text-xs font-semibold text-slate-700">
+            {serverTestStatus}
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="submit"
+            disabled={serverTesting}
+            className="flex-1 py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition"
+          >
+            {serverTesting ? 'Đang kiểm tra...' : 'Kiểm Tra & Lưu'}
+          </button>
+          <button
+            type="button"
+            onClick={handleSaveServerDirect}
+            className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition"
+          >
+            Lưu trực tiếp
+          </button>
+        </div>
+      </form>
+    </div>
+  ) : null;
 
   // ==========================================
   // 0. STANDALONE EXIT KIOSK TAB (/kiosk)
@@ -277,18 +399,38 @@ export default function App() {
                 {authLoading ? 'Đang xác thực...' : 'Đăng Nhập'}
               </button>
 
-              {/* Quick Login Button For Admin */}
-              <div className="pt-3 border-t border-slate-100 text-center">
-                <p className="text-[11px] text-slate-400 mb-2 font-semibold">Dành cho Quản trị viên:</p>
-                <button
-                  type="button"
-                  onClick={setQuickAdmin}
-                  className="w-full py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-indigo-200"
-                >
-                  <Shield className="w-3.5 h-3.5 text-indigo-600" />
-                  ⚡ Điền nhanh Quản Lý (quanly1 / quanly1)
-                </button>
-              </div>
+              {/* Quick Login Button For Admin (Web only, hidden on Customer APK) */}
+              {!isApkCustomerApp && (
+                <div className="pt-3 border-t border-slate-100 text-center">
+                  <p className="text-[11px] text-slate-400 mb-2 font-semibold">Dành cho Quản trị viên:</p>
+                  <button
+                    type="button"
+                    onClick={setQuickAdmin}
+                    className="w-full py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-indigo-200"
+                  >
+                    <Shield className="w-3.5 h-3.5 text-indigo-600" />
+                    ⚡ Điền nhanh Quản Lý (quanly1 / quanly1)
+                  </button>
+                </div>
+              )}
+
+              {isApkCustomerApp && (
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                  <span className="truncate font-mono max-w-[210px]">
+                    Server: {getServerUrl() || DEFAULT_REMOTE_SERVER}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServerUrlInput(getServerUrl() || DEFAULT_REMOTE_SERVER);
+                      setShowServerConfigModal(true);
+                    }}
+                    className="font-bold text-blue-600 hover:underline shrink-0"
+                  >
+                    Đổi URL
+                  </button>
+                </div>
+              )}
             </form>
           ) : (
             /* TAB 2: REGISTER FORM */
@@ -349,6 +491,7 @@ export default function App() {
         <p className="text-center text-xs text-slate-400 mt-6 relative z-10">
           Tap Take Go — Hệ thống bán lẻ tự động • Node.js + MQTT + WebSockets + VietQR
         </p>
+        {serverConfigModal}
       </div>
     );
   }
@@ -406,6 +549,20 @@ export default function App() {
 
           {/* User Info & Logout Button */}
           <div className="flex items-center gap-2">
+            {isApkCustomerApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServerUrlInput(getServerUrl() || DEFAULT_REMOTE_SERVER);
+                  setShowServerConfigModal(true);
+                }}
+                title="Đổi địa chỉ Server (Tailscale / LAN)"
+                className="p-2 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition flex items-center gap-1 text-xs font-bold"
+              >
+                <Settings className="w-4 h-4" />
+                <span className="hidden sm:inline">Server</span>
+              </button>
+            )}
 
             <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
               isAdmin
@@ -456,6 +613,7 @@ export default function App() {
           Tap Take Go — Hệ thống bán lẻ thông minh tự động hoá • Đang đăng nhập: <strong>{currentUser.name}</strong> ({isAdmin ? 'Quản Lý' : 'Khách Hàng'})
         </p>
       </footer>
+      {serverConfigModal}
     </div>
   );
 }

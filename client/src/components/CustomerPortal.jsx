@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, formatVND, socket } from '../services/api';
+import { apiFetch, formatVND, socket, resolveApiUrl } from '../services/api';
 import { 
   Smartphone, 
   ShoppingBag, 
@@ -331,7 +331,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           {currentUser?.rfid_card_id && (
             <div className="bg-white p-1.5 rounded-xl shadow-sm">
               <img 
-                src={`/api/settings/qr-image?text=${encodeURIComponent(currentUser.rfid_card_id)}`}
+                src={resolveApiUrl(`/api/settings/qr-image?text=${encodeURIComponent(currentUser.rfid_card_id)}`)}
                 alt="QR Card"
                 className="w-10 h-10 object-contain rounded-lg"
               />

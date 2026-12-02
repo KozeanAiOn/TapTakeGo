@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Tap Take Go</string>
+    <string name="title_activity_main">Tap Take Go</string>
+    <string name="package_name">com.taptakego.customer</string>
+    <string name="custom_url_scheme">com.taptakego.customer</string>
+</resources>

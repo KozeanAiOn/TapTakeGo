@@ -1,0 +1,5 @@
+package com.taptakego.customer;
+
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {}
