@@ -38,7 +38,9 @@ import {
   Wifi,
   CreditCard,
   GitBranch,
-  UploadCloud
+  UploadCloud,
+  Clock,
+  DoorOpen
 } from 'lucide-react';
 
 export default function AdminPortal() {
@@ -58,6 +60,7 @@ export default function AdminPortal() {
     role: 'customer'
   });
   const [selectedCustomerHistory, setSelectedCustomerHistory] = useState(null);
+  const [customerDetailTab, setCustomerDetailTab] = useState('all'); // 'all' | 'visits' | 'payments' | 'complaints'
   const [settings, setSettings] = useState(null);
   const [activeShopperCount, setActiveShopperCount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -585,10 +588,36 @@ export default function AdminPortal() {
   const fetchCustomers = async () => {
     try {
       const res = await apiFetch('/auth/customers-monitoring');
-      if (res.data) setCustomers(res.data);
+      if (res.data) {
+        setCustomers(res.data);
+        setSelectedCustomerHistory((prev) =>
+          prev ? (res.data.find((c) => c._id === prev._id) || prev) : null
+        );
+      }
       if (res.all_accounts) setAllAccounts(res.all_accounts);
     } catch (err) {
       console.warn('Error fetching customer monitoring:', err);
+    }
+  };
+
+  const openCustomerDetail = (cust) => {
+    if (!cust) return;
+    setCustomerDetailTab('all');
+    setSelectedCustomerHistory(cust);
+  };
+
+  const handleResolveComplaint = async (complaintId) => {
+    const note = window.prompt('Nhập ghi chú phản hồi cho khách hàng (tùy chọn):', 'Quản lý đã kiểm tra và xử lý xong.');
+    if (note === null) return;
+    try {
+      await apiFetch(`/auth/complaints/${complaintId}/resolve`, {
+        method: 'PUT',
+        body: JSON.stringify({ status: 'Resolved', admin_note: note })
+      });
+      showNotice('Đã cập nhật trạng thái khiếu nại!');
+      fetchCustomers();
+    } catch (err) {
+      alert(err.message);
     }
   };
 
@@ -2390,15 +2419,149 @@ export default function AdminPortal() {
             </div>
           </div>
 
-          {/* 1. MASTER ACCOUNT & PASSWORD DIRECTORY TABLE */}
+          {/* 1. IN-STORE CUSTOMERS TILES (CURRENTLY IN STORE & ITEMS TAKEN) */}
+          {(() => {
+            const inStoreCustomers = customers.filter((c) => c.is_in_store);
+            return (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
+                    <DoorOpen className="w-5 h-5 text-emerald-600" />
+                    Khách Đang Trong Cửa Hàng ({inStoreCustomers.length})
+                  </h4>
+                  <span className="text-xs text-slate-500">
+                    Bấm vào tên khách hàng để xem chi tiết giỏ hàng, lịch sử ra vào, thanh toán & khiếu nại
+                  </span>
+                </div>
+
+                {inStoreCustomers.length === 0 ? (
+                  <div className="bg-white rounded-3xl p-8 border border-dashed border-slate-300 text-center text-sm text-slate-500">
+                    Hiện tại chưa có khách hàng nào đang ở trong cửa hàng.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+                    {inStoreCustomers.map((c) => {
+                      const cart = c.current_cart;
+                      const aiHeldItems = (aiState.recent_interactions || []).filter(
+                        (ev) =>
+                          ev.display_name &&
+                          c.name &&
+                          ev.display_name.toLowerCase().trim() === c.name.toLowerCase().trim()
+                      );
+
+                      return (
+                        <div
+                          key={c._id}
+                          className="bg-white rounded-3xl p-5 border-2 border-emerald-400/80 ring-2 ring-emerald-400/15 shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
+                        >
+                          <div>
+                            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black text-base shrink-0">
+                                  {c.name.charAt(0)}
+                                </div>
+                                <div className="min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openCustomerDetail(c)}
+                                    className="font-black text-slate-900 hover:text-blue-600 text-base text-left truncate block max-w-full underline-offset-2 hover:underline"
+                                    title="Bấm để xem chi tiết khách hàng"
+                                  >
+                                    {c.name}
+                                  </button>
+                                  <p className="text-[11px] text-slate-500 font-mono truncate">
+                                    SĐT: {c.phone_number} • {c.rfid_card_id}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
+                                Trong Shop
+                              </span>
+                            </div>
+
+                            {/* Items picked up */}
+                            <div className="my-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-bold text-slate-700 flex items-center gap-1.5">
+                                  <Package className="w-3.5 h-3.5 text-blue-600" /> Món Đã Lấy
+                                </span>
+                                {cart?.items?.length > 0 && (
+                                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                                    {cart.items.reduce((s, i) => s + i.quantity, 0)} món
+                                  </span>
+                                )}
+                              </div>
+
+                              {cart && cart.items && cart.items.length > 0 ? (
+                                <div className="space-y-1.5">
+                                  <div className="divide-y divide-slate-200/60 max-h-32 overflow-y-auto pr-1">
+                                    {cart.items.map((item, idx) => (
+                                      <div key={idx} className="py-1.5 flex items-center justify-between text-xs">
+                                        <span className="font-semibold text-slate-800 truncate pr-2">
+                                          • {item.name} <span className="text-slate-500 font-mono">(x{item.quantity})</span>
+                                        </span>
+                                        <span className="font-bold text-blue-600 font-mono shrink-0">{formatVND(item.subtotal)}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <div className="pt-1.5 border-t border-slate-200 flex justify-between items-center text-xs font-bold">
+                                    <span className="text-slate-600">Tạm tính:</span>
+                                    <span className="text-sm text-blue-700 font-black font-mono">{formatVND(cart.total_amount)}</span>
+                                  </div>
+                                </div>
+                              ) : aiHeldItems.length > 0 ? (
+                                <div className="space-y-1">
+                                  <p className="text-[11px] font-semibold text-amber-700">Camera AI đang nhận diện cầm:</p>
+                                  {aiHeldItems.map((ev, idx) => (
+                                    <div key={idx} className="text-xs font-bold text-slate-800 bg-amber-50 px-2 py-1 rounded-lg border border-amber-200">
+                                      • {ev.product} ({ev.action || 'Có cầm'})
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="text-xs text-slate-400 italic">Khách chưa lấy món nào.</p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                            <span className="text-slate-500">
+                              {(c.complaints || []).filter((cm) => cm.status !== 'Resolved').length > 0 ? (
+                                <span className="text-rose-600 font-bold">
+                                  {(c.complaints || []).filter((cm) => cm.status !== 'Resolved').length} khiếu nại mới
+                                </span>
+                              ) : (
+                                <span>{c.total_orders_count} đơn • {(c.gate_visits || []).length} lượt ra/vào</span>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openCustomerDetail(c)}
+                              className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-xl transition flex items-center gap-1"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> Chi tiết
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* 2. MASTER ACCOUNT & PASSWORD DIRECTORY TABLE */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="flex items-center justify-between mb-4">
               <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
                 <Key className="w-5 h-5 text-indigo-600" />
-                Bảng Danh Sách Tài Khoản & Mật Khẩu Hệ Thống ({allAccounts.length || customers.length + 1} tài khoản)
+                Tất Cả Khách Hàng & Tài Khoản Hệ Thống ({allAccounts.length || customers.length + 1} tài khoản)
               </h4>
               <span className="text-xs text-slate-500">
-                Quản lý <code>quanly1</code> có toàn quyền tra cứu & đổi mật khẩu cho người dùng
+                Bấm vào tên khách hàng để xem chi tiết • Quản lý <code>quanly1</code> có quyền tra cứu & đổi mật khẩu
               </span>
             </div>
 
@@ -2419,6 +2582,7 @@ export default function AdminPortal() {
                   {allAccounts.map((acc) => {
                     const isVisible = showPasswords[acc._id];
                     const isAdmin = acc.role === 'admin';
+                    const matchedCustomer = !isAdmin ? customers.find((c) => c._id === acc._id) : null;
                     return (
                       <tr key={acc._id} className="hover:bg-slate-50/80 transition">
                         <td className="p-3">
@@ -2428,7 +2592,18 @@ export default function AdminPortal() {
                             }`}>
                               {acc.name ? acc.name.charAt(0) : 'U'}
                             </div>
-                            <span className="font-bold text-slate-900">{acc.name}</span>
+                            {matchedCustomer ? (
+                              <button
+                                type="button"
+                                onClick={() => openCustomerDetail(matchedCustomer)}
+                                className="font-bold text-slate-900 hover:text-blue-600 hover:underline text-left"
+                                title="Xem chi tiết khách hàng"
+                              >
+                                {acc.name}
+                              </button>
+                            ) : (
+                              <span className="font-bold text-slate-900">{acc.name}</span>
+                            )}
                           </div>
                         </td>
 
@@ -2505,118 +2680,7 @@ export default function AdminPortal() {
             </div>
           </div>
 
-          {/* 2. REALTIME CUSTOMER PRESENCE, LIVE CARTS & ORDER HISTORY */}
-          <div>
-            <h4 className="font-bold text-slate-900 text-base mb-3 flex items-center gap-2">
-              <Package className="w-5 h-5 text-blue-600" />
-              Chi Tiết Giỏ Hàng Trực Tiếp & Lịch Sử Mua Sắm Của Từng Khách
-            </h4>
-
-            {/* Customer Cards Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {customers.map((c) => {
-              const inStore = c.is_in_store;
-              const cart = c.current_cart;
-
-              return (
-                <div
-                  key={c._id}
-                  className={`bg-white rounded-3xl p-6 border transition-all shadow-sm ${
-                    inStore ? 'border-emerald-400 ring-2 ring-emerald-400/20 shadow-emerald-500/5' : 'border-slate-200'
-                  }`}
-                >
-                  {/* Customer Header */}
-                  <div className="flex items-start justify-between pb-4 border-b border-slate-100 gap-3">
-                    <div className="flex items-center gap-3">
-                      <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-bold text-lg ${
-                        inStore ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-700'
-                      }`}>
-                        {c.name.charAt(0)}
-                      </div>
-                      <div>
-                        <h4 className="font-bold text-slate-900 text-base">{c.name}</h4>
-                        <p className="text-xs text-slate-500 font-mono">SĐT: {c.phone_number}</p>
-                      </div>
-                    </div>
-
-                    <div className="text-right">
-                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold ${
-                        inStore
-                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse'
-                          : 'bg-slate-100 text-slate-600'
-                      }`}>
-                        <span className={`w-2 h-2 rounded-full ${inStore ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                        {inStore ? 'ĐANG Ở TRONG CỬA HÀNG' : 'Ngoài Cửa Hàng'}
-                      </span>
-                      <p className="text-[10px] text-slate-400 font-mono mt-1">Mã Thẻ: {c.rfid_card_id}</p>
-                    </div>
-                  </div>
-
-                  {/* Real-time Virtual Cart Section */}
-                  <div className="my-4 p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                        <Package className="w-4 h-4 text-blue-600" /> Giỏ Hàng Hiện Tại
-                      </span>
-                      {inStore && cart?.items?.length > 0 && (
-                        <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                          Đang Cầm {cart.items.reduce((s, i) => s + i.quantity, 0)} Món
-                        </span>
-                      )}
-                    </div>
-
-                    {inStore && cart && cart.items && cart.items.length > 0 ? (
-                      <div className="space-y-2 mt-2">
-                        <div className="divide-y divide-slate-200/60 max-h-36 overflow-y-auto pr-1">
-                          {cart.items.map((item, idx) => (
-                            <div key={idx} className="py-2 flex items-center justify-between text-xs">
-                              <div className="flex items-center gap-2">
-                                <img src={item.image} alt={item.name} className="w-8 h-8 rounded-lg object-cover border" />
-                                <div>
-                                  <p className="font-bold text-slate-800">{item.name}</p>
-                                  <span className="text-[10px] text-slate-500">{formatVND(item.price)} x {item.quantity}</span>
-                                </div>
-                              </div>
-                              <span className="font-bold text-blue-600 font-mono">{formatVND(item.subtotal)}</span>
-                            </div>
-                          ))}
-                        </div>
-
-                        <div className="pt-2 border-t border-slate-200 flex justify-between items-center text-xs font-bold">
-                          <span className="text-slate-600">Tổng giỏ ảo:</span>
-                          <span className="text-base text-blue-700 font-black font-mono">{formatVND(cart.total_amount)}</span>
-                        </div>
-                      </div>
-                    ) : inStore ? (
-                      <p className="text-xs text-slate-500 italic py-2">Khách đang ở trong cửa hàng nhưng chưa nhặt món nào.</p>
-                    ) : (
-                      <p className="text-xs text-slate-400 italic py-2">Khách không ở trong cửa hàng (Chưa có giỏ ảo).</p>
-                    )}
-                  </div>
-
-                  {/* Order History Summary & Action Button */}
-                  <div className="pt-2 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-slate-500">Lịch sử: </span>
-                      <strong className="text-slate-900">{c.total_orders_count} đơn hàng</strong>
-                      <span className="text-slate-400"> • Đã chi: </span>
-                      <strong className="text-emerald-600 font-mono">{formatVND(c.total_spent)}</strong>
-                    </div>
-
-                    <button
-                      onClick={() => setSelectedCustomerHistory(c)}
-                      className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-xl transition flex items-center gap-1.5"
-                    >
-                      <FileText className="w-3.5 h-3.5" /> Xem Hóa Đơn ({c.total_orders_count})
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-            </div>
-          </div>
-
-                  </div>
+        </div>
       )}
 
       {/* ======================================================== */}
@@ -3519,74 +3583,279 @@ export default function AdminPortal() {
       {/* GLOBAL MODALS (RENDERED AT ROOT LEVEL, WORKS ON ANY TAB) */}
       {/* ======================================================== */}
 
-{/* Modal Order History Detail */}
-          {selectedCustomerHistory && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-              <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 max-h-[85vh] flex flex-col">
-                <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                  <div>
-                    <h3 className="font-black text-lg text-slate-900">
-                      Lịch Sử Mua Hàng: {selectedCustomerHistory.name}
-                    </h3>
-                    <p className="text-xs text-slate-500 font-mono">
-                      SĐT: {selectedCustomerHistory.phone_number} • Thẻ RFID: {selectedCustomerHistory.rfid_card_id}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setSelectedCustomerHistory(null)}
-                    className="p-2 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
-                  >
-                    ✕
-                  </button>
-                </div>
+{/* Modal Customer Full Detail: Current Cart + Entry/Exit + Payments + Complaints */}
+          {selectedCustomerHistory && (() => {
+            const c = selectedCustomerHistory;
+            const visits = c.gate_visits || [];
+            const custOrders = c.orders || [];
+            const custComplaints = c.complaints || [];
+            const refundedOrders = custOrders.filter((o) => o.payment_status === 'Refunded');
+            const activeCart = c.current_cart;
 
-                <div className="flex-1 overflow-y-auto py-4 space-y-4">
-                  {selectedCustomerHistory.orders.length === 0 ? (
-                    <p className="text-center text-slate-500 text-sm py-8">Khách hàng này chưa có đơn hàng nào.</p>
-                  ) : (
-                    selectedCustomerHistory.orders.map((ord) => (
-                      <div key={ord._id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                        <div className="flex justify-between items-center text-xs">
-                          <div>
-                            <span className="font-mono font-bold text-blue-600">#{ord.order_code}</span>
-                            <span className="text-slate-400 ml-2">{new Date(ord.created_at).toLocaleString('vi-VN')}</span>
-                          </div>
-                          <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                            ord.payment_status === 'Completed' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+            return (
+              <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
+                <div className="bg-white rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-slate-200 max-h-[88vh] flex flex-col">
+                  {/* Modal Header */}
+                  <div className="flex items-start justify-between pb-4 border-b border-slate-200 gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-lg ${
+                        c.is_in_store ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
+                      }`}>
+                        {c.name?.charAt(0) || 'K'}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="font-black text-lg text-slate-900">{c.name}</h3>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            c.is_in_store ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-slate-100 text-slate-600'
                           }`}>
-                            {ord.payment_status === 'Completed' ? '✓ Đã thanh toán' : ord.payment_status}
+                            {c.is_in_store ? 'Đang trong cửa hàng' : 'Ngoài cửa hàng'}
                           </span>
                         </div>
+                        <p className="text-xs text-slate-500 font-mono">
+                          SĐT: {c.phone_number} • Thẻ RFID: {c.rfid_card_id} • Tổng đã chi: <strong className="text-emerald-600">{formatVND(c.total_spent || 0)}</strong>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setSelectedCustomerHistory(null)}
+                      className="p-2 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
+                    >
+                      ✕
+                    </button>
+                  </div>
 
-                        <div className="divide-y divide-slate-200/60 text-xs">
-                          {ord.items.map((i, idx) => (
-                            <div key={idx} className="py-1.5 flex justify-between text-slate-700">
-                              <span>• {i.name} (x{i.quantity})</span>
-                              <span className="font-mono font-semibold">{formatVND(i.subtotal)}</span>
+                  {/* Scrollable Body */}
+                  <div className="flex-1 overflow-y-auto py-4 space-y-5 pr-1">
+                    {/* 1. CURRENTLY HELD ITEMS & AMOUNT */}
+                    <div className="p-4 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-50/70 border border-blue-200 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                          <Package className="w-4 h-4 text-blue-600" />
+                          Hiện Tại Khách Đã Lấy Gì
+                          {activeCart?.order_code && (
+                            <span className="font-mono text-xs text-blue-600">#{activeCart.order_code}</span>
+                          )}
+                        </h4>
+                        <span className="text-base font-black text-blue-700 font-mono">
+                          {formatVND(activeCart?.total_amount || 0)}
+                        </span>
+                      </div>
+
+                      {activeCart && activeCart.items && activeCart.items.length > 0 ? (
+                        <div className="bg-white/90 rounded-xl border border-blue-100 divide-y divide-slate-100 px-3">
+                          {activeCart.items.map((item, idx) => (
+                            <div key={idx} className="py-2 flex items-center justify-between text-xs">
+                              <div className="flex items-center gap-2.5">
+                                {item.image && (
+                                  <img src={item.image} alt={item.name} className="w-8 h-8 rounded-lg object-cover border" />
+                                )}
+                                <div>
+                                  <p className="font-bold text-slate-800">{item.name}</p>
+                                  <span className="text-[11px] text-slate-500 font-mono">
+                                    {formatVND(item.price)} x {item.quantity}
+                                  </span>
+                                </div>
+                              </div>
+                              <span className="font-mono font-bold text-blue-700">{formatVND(item.subtotal)}</span>
                             </div>
                           ))}
                         </div>
+                      ) : (
+                        <p className="text-xs text-slate-500 italic">
+                          {c.is_in_store ? 'Khách đang ở trong cửa hàng nhưng chưa lấy sản phẩm nào.' : 'Không có giỏ hàng đang mở.'}
+                        </p>
+                      )}
+                    </div>
 
-                        <div className="pt-2 border-t border-slate-200 flex justify-between items-center text-xs font-bold">
-                          <span className="text-slate-600">Tổng hóa đơn:</span>
-                          <span className="text-sm font-black text-slate-900 font-mono">{formatVND(ord.total_amount)}</span>
-                        </div>
+                    {/* Section Filter Pills */}
+                    <div className="flex flex-wrap gap-1.5 bg-slate-100 p-1 rounded-xl border border-slate-200">
+                      {[
+                        { id: 'all', label: 'Tất Cả Lịch Sử' },
+                        { id: 'visits', label: `Lịch Sử Ra Vào (${visits.length})` },
+                        { id: 'payments', label: `Thanh Toán (${custOrders.length})` },
+                        { id: 'complaints', label: `Khiếu Nại (${custComplaints.length + refundedOrders.length})` }
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setCustomerDetailTab(t.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                            customerDetailTab === t.id ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* 2. ENTRY / EXIT HISTORY */}
+                    {(customerDetailTab === 'all' || customerDetailTab === 'visits') && (
+                      <div className="space-y-2">
+                        <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                          <Clock className="w-4 h-4 text-indigo-600" />
+                          Lịch Sử Ra / Vào Cửa Hàng ({visits.length})
+                        </h4>
+                        {visits.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic bg-slate-50 rounded-xl p-3 border border-slate-200">
+                            Chưa có lượt ra vào cổng nào được ghi nhận.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {visits.map((v) => (
+                              <div key={v.id} className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div>
+                                  <span className="font-bold text-emerald-700">Vào: </span>
+                                  <span className="font-mono text-slate-700">{new Date(v.entryAt).toLocaleString('vi-VN')}</span>
+                                  <span className="text-[10px] text-slate-400 ml-1">({v.entrySource || 'RFID'})</span>
+                                </div>
+                                <div>
+                                  {v.exitAt ? (
+                                    <>
+                                      <span className="font-bold text-blue-700">Ra: </span>
+                                      <span className="font-mono text-slate-700">{new Date(v.exitAt).toLocaleString('vi-VN')}</span>
+                                      <span className="text-[10px] text-slate-400 ml-1">({v.exitSource || 'RFID'})</span>
+                                    </>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">
+                                      Đang ở trong cửa hàng
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    ))
-                  )}
-                </div>
+                    )}
 
-                <div className="pt-4 border-t border-slate-200 text-right">
-                  <button
-                    onClick={() => setSelectedCustomerHistory(null)}
-                    className="px-5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800"
-                  >
-                    Đóng
-                  </button>
+                    {/* 3. PAYMENT HISTORY */}
+                    {(customerDetailTab === 'all' || customerDetailTab === 'payments') && (
+                      <div className="space-y-2">
+                        <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                          <CreditCard className="w-4 h-4 text-emerald-600" />
+                          Lịch Sử Thanh Toán & Hóa Đơn ({custOrders.length})
+                        </h4>
+                        {custOrders.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic bg-slate-50 rounded-xl p-3 border border-slate-200">
+                            Khách hàng này chưa có hóa đơn thanh toán nào.
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {custOrders.map((ord) => (
+                              <div key={ord._id} className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                                <div className="flex justify-between items-center text-xs">
+                                  <div>
+                                    <span className="font-mono font-bold text-blue-600">#{ord.order_code}</span>
+                                    <span className="text-slate-400 ml-2">{new Date(ord.created_at).toLocaleString('vi-VN')}</span>
+                                  </div>
+                                  <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
+                                    ord.payment_status === 'Completed'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : ord.payment_status === 'Refunded'
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}>
+                                    {ord.payment_status === 'Completed' ? '✓ Đã thanh toán' : ord.payment_status === 'Refunded' ? 'Đã hoàn tiền' : ord.payment_status}
+                                  </span>
+                                </div>
+
+                                <div className="divide-y divide-slate-200/60 text-xs">
+                                  {(ord.items || []).map((i, idx) => (
+                                    <div key={idx} className="py-1 flex justify-between text-slate-700">
+                                      <span>• {i.name} (x{i.quantity})</span>
+                                      <span className="font-mono font-semibold">{formatVND(i.subtotal)}</span>
+                                    </div>
+                                  ))}
+                                </div>
+
+                                <div className="pt-1.5 border-t border-slate-200 flex justify-between items-center text-xs font-bold">
+                                  <span className="text-slate-600">Tổng thanh toán:</span>
+                                  <span className="text-sm font-black text-slate-900 font-mono">{formatVND(ord.total_amount)}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 4. COMPLAINTS & REFUNDS */}
+                    {(customerDetailTab === 'all' || customerDetailTab === 'complaints') && (
+                      <div className="space-y-2">
+                        <h4 className="font-bold text-slate-800 text-xs uppercase tracking-wider flex items-center gap-1.5">
+                          <AlertTriangle className="w-4 h-4 text-amber-600" />
+                          Khiếu Nại & Hoàn Tiền ({custComplaints.length + refundedOrders.length})
+                        </h4>
+                        {custComplaints.length === 0 && refundedOrders.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic bg-slate-50 rounded-xl p-3 border border-slate-200">
+                            Không có khiếu nại hoặc yêu cầu hoàn tiền nào.
+                          </p>
+                        ) : (
+                          <div className="space-y-2">
+                            {custComplaints.map((cm) => (
+                              <div key={cm._id} className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-slate-900">
+                                    {cm.title} {cm.order_code ? <span className="font-mono text-blue-600">#{cm.order_code}</span> : null}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                                    cm.status === 'Resolved' ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                                  }`}>
+                                    {cm.status === 'Resolved' ? 'Đã xử lý' : 'Chờ xử lý'}
+                                  </span>
+                                </div>
+                                <p className="text-slate-700">{cm.content}</p>
+                                {cm.admin_note && (
+                                  <p className="text-emerald-700 font-medium">Ghi chú xử lý: {cm.admin_note}</p>
+                                )}
+                                <div className="flex items-center justify-between pt-1">
+                                  <span className="text-[10px] text-slate-400">{new Date(cm.created_at).toLocaleString('vi-VN')}</span>
+                                  {cm.status !== 'Resolved' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleResolveComplaint(cm._id)}
+                                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[10px] font-bold transition"
+                                    >
+                                      Đánh dấu đã xử lý
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+
+                            {refundedOrders.map((ord) => (
+                              <div key={`ref-${ord._id}`} className="p-3 rounded-xl bg-rose-50/70 border border-rose-200 text-xs space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <span className="font-bold text-rose-800">
+                                    Hoàn tiền đơn <span className="font-mono">#{ord.order_code}</span>
+                                  </span>
+                                  <span className="font-mono font-bold text-rose-700">{formatVND(ord.total_amount)}</span>
+                                </div>
+                                <p className="text-slate-700">Lý do: {ord.refund_reason || 'Khiếu nại của khách hàng'}</p>
+                                {ord.refunded_at && (
+                                  <p className="text-[10px] text-slate-400">{new Date(ord.refunded_at).toLocaleString('vi-VN')}</p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-4 border-t border-slate-200 text-right">
+                    <button
+                      onClick={() => setSelectedCustomerHistory(null)}
+                      className="px-5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold hover:bg-slate-800"
+                    >
+                      Đóng
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Modal Create New Account Directly From Admin */}
           {showAddAccountModal && (

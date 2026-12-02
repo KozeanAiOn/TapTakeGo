@@ -132,6 +132,7 @@ const initialData = {
   ],
   virtualCarts: [],
   orders: [],
+  complaints: [],
   settings: {
     bank_id: 'MB', // MBBank
     bank_account: '090123456789',
@@ -162,6 +163,7 @@ class Store {
 
         // Ensure admin user exists
         if (!parsed.users) parsed.users = [];
+        if (!parsed.complaints) parsed.complaints = [];
         const hasAdmin = parsed.users.some((u) => u.username === 'quanly1' || u.phone_number === 'quanly1');
         if (!hasAdmin) {
           parsed.users.unshift({

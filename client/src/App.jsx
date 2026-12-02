@@ -15,18 +15,18 @@ import {
   User,
   Shield,
   LogOut,
-  LogIn,
   Lock,
   Phone,
   CreditCard,
-  CheckCircle2,
-  Sparkles,
-  UserPlus,
-  ExternalLink,
-  Copy
+  CheckCircle2
 } from 'lucide-react';
 
 export default function App() {
+  const isKioskRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname.toLowerCase().startsWith('/kiosk') ||
+      new URLSearchParams(window.location.search).get('view') === 'kiosk');
+
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       const saved = sessionStorage.getItem('ttg_user');
@@ -148,6 +148,39 @@ export default function App() {
     setAuthSuccess('');
     setAuthTab('login');
   };
+
+  // ==========================================
+  // 0. STANDALONE EXIT KIOSK TAB (/kiosk)
+  // ==========================================
+  if (isKioskRoute) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col text-slate-100 font-['Plus_Jakarta_Sans',sans-serif]">
+        <header className="bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center font-black text-base">
+              🛒
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-black text-white tracking-tight text-base">TAP TAKE GO</span>
+              <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
+                <Tv className="w-3 h-3" /> Màn Hình Cửa Ra Độc Lập
+              </span>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <span>{isConnected ? 'Kết nối Real-time' : 'Mất kết nối'}</span>
+            <span
+              title={isConnected ? 'Socket.io Đang Kết Nối' : 'Mất Kết Nối'}
+              className={`w-2.5 h-2.5 rounded-full ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}
+            />
+          </div>
+        </header>
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <ExitCheckoutKiosk />
+        </main>
+      </div>
+    );
+  }
 
   // ==========================================
   // 1. LANDING AUTH SCREEN (IF NOT LOGGED IN)
@@ -374,60 +407,26 @@ export default function App() {
           {/* Navigation View Switcher (DEDICATED PER ROLE) */}
           <nav className="flex items-center gap-1 sm:gap-1.5 bg-slate-100 p-1 rounded-2xl border border-slate-200">
             {isAdmin ? (
-              /* ADMIN TABS ONLY */
-              <>
-                <button
-                  onClick={() => setCurrentView('admin')}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                    currentView === 'admin'
-                      ? 'bg-white text-blue-600 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span>Quản Trị & Giám Sát</span>
-                </button>
-
-                <button
-                  onClick={() => setCurrentView('checkout')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                    currentView === 'checkout'
-                      ? 'bg-white text-blue-600 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Tv className="w-3.5 h-3.5" />
-                  <span>Màn Hình Cửa Ra (Kiosk)</span>
-                </button>
-              </>
+              <button
+                onClick={() => setCurrentView('admin')}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white text-blue-600 shadow-sm"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                <span>Quản Trị & Giám Sát</span>
+              </button>
             ) : (
-              /* CUSTOMER TABS ONLY (NO ADMIN, NO CHECKOUT KIOSK) */
-              <>
-                <button
-                  onClick={() => setCurrentView('customer')}
-                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                    currentView === 'customer'
-                      ? 'bg-white text-blue-600 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Smartphone className="w-3.5 h-3.5" />
-                  <span>Giỏ Hàng & Thẻ Của Tôi</span>
-                </button>
-              </>
+              <button
+                onClick={() => setCurrentView('customer')}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white text-blue-600 shadow-sm"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Giỏ Hàng & Thẻ Của Tôi</span>
+              </button>
             )}
           </nav>
 
-          {/* User Info, Open Parallel Tab & Logout Button */}
+          {/* User Info & Logout Button */}
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => window.open(window.location.origin, '_blank')}
-              className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition border border-slate-300 shadow-sm"
-              title="Mở thêm tab mới để đăng nhập song song cả Khách Hàng và Quản Lý!"
-            >
-              <ExternalLink className="w-3.5 h-3.5 text-blue-600" />
-              <span>Mở Tab Song Song</span>
-            </button>
 
             <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
               isAdmin
@@ -467,17 +466,9 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {currentView === 'customer' && !isAdmin && (
-          <CustomerPortal user={currentUser} />
-        )}
+        {!isAdmin && <CustomerPortal user={currentUser} />}
 
-        {currentView === 'admin' && isAdmin && (
-          <AdminPortal />
-        )}
-
-        {currentView === 'checkout' && isAdmin && (
-          <ExitCheckoutKiosk />
-        )}
+        {isAdmin && <AdminPortal />}
       </main>
 
       {/* Footer */}

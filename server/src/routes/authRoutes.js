@@ -134,10 +134,23 @@ router.get('/customers-monitoring', (req, res) => {
       // Determine real-time presence
       const isInStore = !!activeCart || customer.is_in_store === true || store.data.activeGate.activeShopperId === customer._id;
 
-      // Find user order history (strictly for this user ID)
-      const userOrders = store.data.orders.filter(
-        (o) => o.user_id === customer._id
-      );
+      // Find user order history (strictly for this user ID, newest first)
+      const userOrders = (store.data.orders || [])
+        .filter((o) => o.user_id === customer._id)
+        .slice()
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+      // Entry / exit history
+      const gateVisits = (store.data.gateVisits || [])
+        .filter((v) => v.customerId === customer._id)
+        .slice()
+        .sort((a, b) => new Date(b.entryAt) - new Date(a.entryAt));
+
+      // Complaints
+      const userComplaints = (store.data.complaints || [])
+        .filter((cm) => cm.user_id === customer._id)
+        .slice()
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
       const totalSpent = userOrders
         .filter((o) => o.payment_status === 'Completed')
@@ -161,7 +174,9 @@ router.get('/customers-monitoring', (req, res) => {
         } : null,
         total_orders_count: userOrders.length,
         total_spent: totalSpent,
-        orders: userOrders
+        orders: userOrders,
+        gate_visits: gateVisits,
+        complaints: userComplaints
       };
     });
 
@@ -258,10 +273,16 @@ router.get('/profile/:id', (req, res) => {
 
   const isInStore = !!activeCart || user.is_in_store === true || store.data.activeGate.activeShopperId === user._id;
 
-  // Order history (strictly for this user ID)
-  const userOrders = store.data.orders.filter(
-    (o) => o.user_id === user._id
-  );
+  // Order history (strictly for this user ID, newest first)
+  const userOrders = (store.data.orders || [])
+    .filter((o) => o.user_id === user._id)
+    .slice()
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+  const userComplaints = (store.data.complaints || [])
+    .filter((cm) => cm.user_id === user._id)
+    .slice()
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 
   res.json({
     success: true,
@@ -269,9 +290,54 @@ router.get('/profile/:id', (req, res) => {
       user: sanitizeUser(user),
       is_in_store: isInStore,
       current_cart: activeCart || null,
-      orders: userOrders
+      orders: userOrders,
+      complaints: userComplaints
     }
   });
+});
+
+// 4b. CUSTOMER SUBMIT COMPLAINT / FEEDBACK
+router.post('/complaints', (req, res) => {
+  const { user_id, order_code, title, content } = req.body || {};
+  const user = store.data.users.find((u) => u._id === user_id || u.phone_number === user_id);
+  if (!user) {
+    return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
+  }
+  if (!content || !String(content).trim()) {
+    return res.status(400).json({ success: false, message: 'Vui lòng nhập nội dung khiếu nại' });
+  }
+  if (!store.data.complaints) store.data.complaints = [];
+  const entry = {
+    _id: 'cmp_' + Date.now().toString(36),
+    user_id: user._id,
+    customer_name: user.name,
+    phone_number: user.phone_number,
+    order_code: order_code ? String(order_code).trim() : '',
+    title: title ? String(title).trim() : 'Khiếu nại đơn hàng / sản phẩm',
+    content: String(content).trim(),
+    status: 'Pending',
+    admin_note: '',
+    created_at: new Date().toISOString()
+  };
+  store.data.complaints.push(entry);
+  store.saveData();
+  emitRealtime('users_status_updated');
+  res.status(201).json({ success: true, message: 'Đã gửi khiếu nại tới Quản lý!', data: entry });
+});
+
+// 4c. ADMIN RESOLVE COMPLAINT
+router.put('/complaints/:id/resolve', (req, res) => {
+  const { admin_note, status } = req.body || {};
+  const item = (store.data.complaints || []).find((c) => c._id === req.params.id);
+  if (!item) {
+    return res.status(404).json({ success: false, message: 'Không tìm thấy khiếu nại' });
+  }
+  item.status = status || 'Resolved';
+  if (admin_note !== undefined) item.admin_note = String(admin_note).trim();
+  item.resolved_at = new Date().toISOString();
+  store.saveData();
+  emitRealtime('users_status_updated');
+  res.json({ success: true, message: 'Đã cập nhật trạng thái khiếu nại', data: item });
 });
 
 // 5. LIST ALL USERS (COMPACT)
