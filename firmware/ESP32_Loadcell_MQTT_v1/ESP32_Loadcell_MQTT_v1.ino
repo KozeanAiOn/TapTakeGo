@@ -205,9 +205,9 @@ void updateOLED() {
     u8g2.drawStr(110, 10, mqttClient.connected() ? "OK" : "!");
     u8g2.drawHLine(0, 13, 128);
 
-    // Dòng 2: Số cân lớn ở giữa
+    // Dòng 2: Số cân lớn ở giữa (hiển thị số nguyên)
     char wStr[16];
-    snprintf(wStr, sizeof(wStr), "%.1f", dispW);
+    snprintf(wStr, sizeof(wStr), "%d", (int)roundf(dispW));
     u8g2.setFont(u8g2_font_logisoso20_tr);
     int w = u8g2.getStrWidth(wStr);
     u8g2.drawStr(98 - w, 44, wStr);
@@ -267,7 +267,7 @@ void updateOLED() {
 
       u8g2.setFont(u8g2_font_5x8_tr);
       char detail[36];
-      snprintf(detail, sizeof(detail), "T:%.0fg | Mau:%.1fg", dispW, unitWeight);
+      snprintf(detail, sizeof(detail), "T:%dg | Mau:%dg", (int)roundf(dispW), (int)roundf(unitWeight));
       u8g2.drawStr(0, 60, detail);
     }
   }
@@ -297,10 +297,10 @@ void handleButtons() {
         if (curW >= 2.0f) {
           unitWeight = curW;
           prefs.putFloat("unit_w", unitWeight);
-          Serial.printf(">> [BTN D4] Da luu khoi luong mau moi: %.1fg\n", unitWeight);
+          Serial.printf(">> [BTN D4] Da luu khoi luong mau moi: %dg\n", (int)roundf(unitWeight));
 
           toastTitle = "DA LUU MAU:";
-          toastDetail = String(unitWeight, 1) + " g";
+          toastDetail = String((int)roundf(unitWeight)) + " g";
           toastExpire = now + 1800; // Hiện thông báo 1.8 giây
         } else {
           Serial.println(">> [BTN D4] Can dang trong (<= 1g), khong the luu!");
@@ -374,15 +374,16 @@ void publishWeightData(float weight, bool stable) {
   float errPercent = 0.0f;
   evaluatePieces(dispW, unitWeight, pcs, hasError, errPercent);
 
+  int roundedW = (int)roundf(dispW);
   char payload[160];
   if (hasError) {
     snprintf(payload, sizeof(payload),
-             "{\"slot_id\":\"%s\",\"weight\":%.1f,\"pcs\":0,\"error\":\"weight_mismatch\",\"diff_pct\":%.1f,\"stable\":%s}",
-             SLOT_ID, dispW, errPercent, stable ? "true" : "false");
+             "{\"slot_id\":\"%s\",\"weight\":%d,\"pcs\":0,\"error\":\"weight_mismatch\",\"diff_pct\":%.1f,\"stable\":%s}",
+             SLOT_ID, roundedW, errPercent, stable ? "true" : "false");
   } else {
     snprintf(payload, sizeof(payload),
-             "{\"slot_id\":\"%s\",\"weight\":%.1f,\"pcs\":%d,\"stable\":%s}",
-             SLOT_ID, dispW, pcs, stable ? "true" : "false");
+             "{\"slot_id\":\"%s\",\"weight\":%d,\"pcs\":%d,\"stable\":%s}",
+             SLOT_ID, roundedW, pcs, stable ? "true" : "false");
   }
 
   mqttClient.publish(MQTT_TOPIC, payload);
@@ -393,8 +394,8 @@ void publishWeightData(float weight, bool stable) {
   Serial.print(">> [MQTT OUT] ");
   Serial.println(payload);
   if (hasError && stable) {
-    Serial.printf(">> [CANH BAO] Khoi luong %.1fg LECH %.1f%% so voi mau %.1fg (Vuot nguong 10%%)!\n",
-                  dispW, errPercent, unitWeight);
+    Serial.printf(">> [CANH BAO] Khoi luong %dg LECH %.1f%% so voi mau %dg (Vuot nguong 10%%)!\n",
+                  roundedW, errPercent, (int)roundf(unitWeight));
   }
 }
 
@@ -490,8 +491,8 @@ void handleSerialCommands() {
     publishWeightData(0.0f, true);
   } else if (cmd == "i") {
     // In thông tin trạng thái
-    Serial.printf("[INFO] Slot: %s | Weight: %.1fg | UnitWeight: %.1fg | Mode: %s | Factor: %.2f | WiFi: %s | MQTT: %s\n",
-                  SLOT_ID, currentWeight, unitWeight, screenMode == 0 ? "K.LUONG" : "SO LUONG", calFactor,
+    Serial.printf("[INFO] Slot: %s | Weight: %dg | UnitWeight: %dg | Mode: %s | Factor: %.2f | WiFi: %s | MQTT: %s\n",
+                  SLOT_ID, (int)roundf(currentWeight), (int)roundf(unitWeight), screenMode == 0 ? "K.LUONG" : "SO LUONG", calFactor,
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "DISCONNECTED",
                   mqttClient.connected() ? "CONNECTED" : "OFFLINE");
   }

@@ -115,21 +115,33 @@ export default function AdminPortal() {
   // Camera AI State (Integrated from C:\yolo_shelf)
   const [aiState, setAiState] = useState({
     running: false,
-    streamUrl: 'http://localhost:5001/video_feed',
+    streamUrl: '/api/ai/video_feed',
+    personStreamUrl: '/api/ai/video_feed_person',
     fps: 0,
-    resolution: [640, 480],
+    person_fps: 0,
+    resolution: [1280, 720],
+    person_resolution: [640, 480],
     device: '0',
-    source: 0,
+    source: 1,
+    dual_cam: true,
+    person_source: 0,
     model_mode: 'both',
     customer_detected: false,
     customer_count: 0,
+    customers_present: [],
+    customer_labels: {},
+    recent_interactions: [],
     detections_count: 0,
     product_counts: {},
     detections: []
   });
   const [aiLoading, setAiLoading] = useState(false);
+  const [editingAiCustomerId, setEditingAiCustomerId] = useState(null);
+  const [aiCustomerNameInput, setAiCustomerNameInput] = useState('');
   const [aiConfigForm, setAiConfigForm] = useState({
-    source: 3, // Camera 3: Camo App Phone Camera
+    source: 1, // Camera 1: Camo (Kệ hàng / Vật phẩm)
+    dual_cam: true,
+    person_source: 0, // Camera 0: Webcam Laptop (Nhận diện khách)
     mode: 'both',
     conf: 0.35
   });
@@ -470,13 +482,21 @@ export default function AdminPortal() {
         setAiState({
           running: res.running,
           streamUrl: res.streamUrl || '/api/ai/video_feed',
+          personStreamUrl: res.personStreamUrl || '/api/ai/video_feed_person',
           fps: res.stats?.fps || 0,
-          resolution: res.stats?.resolution || [640, 480],
+          person_fps: res.stats?.person_fps || 0,
+          resolution: res.stats?.resolution || [1280, 720],
+          person_resolution: res.stats?.person_resolution || [640, 480],
           device: res.stats?.device || '0',
-          source: res.stats?.source ?? 0,
+          source: res.stats?.source ?? 1,
+          dual_cam: res.stats?.dual_cam ?? Boolean(res.config?.dual_cam),
+          person_source: res.stats?.person_source ?? res.config?.person_source ?? 0,
           model_mode: res.stats?.model_mode || 'both',
           customer_detected: Boolean(res.stats?.customer_detected),
           customer_count: res.stats?.customer_count || 0,
+          customers_present: res.stats?.customers_present || [],
+          customer_labels: res.stats?.customer_labels || {},
+          recent_interactions: res.stats?.recent_interactions || [],
           detections_count: res.stats?.detections_count || 0,
           product_counts: res.stats?.product_counts || {},
           detections: res.stats?.detections || []
@@ -518,6 +538,47 @@ export default function AdminPortal() {
       setTimeout(fetchAiStatus, 500);
     } catch (e) {
       setStatusMsg('Lỗi cập nhật: ' + e.message);
+    }
+  };
+
+  const saveAiCustomerLabel = async (customerId, customerName) => {
+    try {
+      const res = await apiFetch('/ai/label-customer', {
+        method: 'POST',
+        body: JSON.stringify({ customer_id: customerId, customer_name: customerName })
+      });
+      if (res && res.success) {
+        setAiState((prev) => ({
+          ...prev,
+          customer_labels: res.customer_labels || prev.customer_labels
+        }));
+        setEditingAiCustomerId(null);
+        setAiCustomerNameInput('');
+        setStatusMsg(customerName ? `Đã gán tên "${customerName}" cho ${customerId}` : `Đã xóa tên tùy chỉnh của ${customerId}`);
+        setTimeout(fetchAiStatus, 300);
+      }
+    } catch (e) {
+      setStatusMsg('Lỗi gán tên khách: ' + e.message);
+    }
+  };
+
+  const resetAiCustomers = async () => {
+    try {
+      const res = await apiFetch('/ai/reset-customers', { method: 'POST' });
+      if (res && res.success) {
+        setAiState((prev) => ({
+          ...prev,
+          customer_labels: {},
+          customers_present: [],
+          recent_interactions: []
+        }));
+        setEditingAiCustomerId(null);
+        setAiCustomerNameInput('');
+        setStatusMsg(res.message || 'Đã làm mới toàn bộ ID khách hàng');
+        setTimeout(fetchAiStatus, 300);
+      }
+    } catch (e) {
+      setStatusMsg('Lỗi làm mới ID: ' + e.message);
     }
   };
 
@@ -3031,8 +3092,18 @@ export default function AdminPortal() {
           {/* Quick Settings Toolbar */}
           <div className="bg-slate-900 text-white p-4 rounded-3xl shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-xl font-bold">
+                <input
+                  type="checkbox"
+                  checked={Boolean(aiConfigForm.dual_cam)}
+                  onChange={(e) => setAiConfigForm((p) => ({ ...p, dual_cam: e.target.checked }))}
+                  className="accent-purple-500 w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>2 Camera Song Song</span>
+              </label>
+
               <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-bold">Nguồn Camera:</span>
+                <span className="text-slate-400 font-bold">Cam Vật Phẩm:</span>
                 <select
                   value={aiConfigForm.source}
                   onChange={(e) => {
@@ -3041,12 +3112,31 @@ export default function AdminPortal() {
                   }}
                   className="bg-slate-800 border border-slate-700 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
                 >
-                  <option value={3}>⭐ Camera 3: Điện thoại App CAMO (Khuyên dùng)</option>
-                  <option value={0}>Camera 0: Tích hợp / Webcam</option>
-                  <option value={1}>Camera 1: USB Ngoài</option>
+                  <option value={1}>⭐ Camera 1: App CAMO / USB</option>
+                  <option value={0}>Camera 0: Webcam Laptop</option>
                   <option value={2}>Camera 2</option>
+                  <option value={3}>Camera 3</option>
                 </select>
               </div>
+
+              {aiConfigForm.dual_cam && (
+                <div className="flex items-center gap-2">
+                  <span className="text-amber-300 font-bold">Cam Khách Hàng:</span>
+                  <select
+                    value={aiConfigForm.person_source}
+                    onChange={(e) => {
+                      const ps = Number(e.target.value);
+                      setAiConfigForm((p) => ({ ...p, person_source: ps }));
+                    }}
+                    className="bg-slate-800 border border-amber-500/40 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
+                  >
+                    <option value={0}>⭐ Camera 0: Webcam Laptop</option>
+                    <option value={1}>Camera 1: App CAMO / USB</option>
+                    <option value={2}>Camera 2</option>
+                    <option value={3}>Camera 3</option>
+                  </select>
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
                 <span className="text-slate-400 font-bold">Chế độ Model:</span>
@@ -3057,7 +3147,7 @@ export default function AdminPortal() {
                 >
                   <option value="both">Cả Hai (Sản Phẩm + Khách Hàng)</option>
                   <option value="products">Chỉ Sản Phẩm (products_best.pt)</option>
-                  <option value="person">Chỉ Khách Hàng (yolo11n.pt)</option>
+                  <option value="person">Chỉ Khách Hàng (yolo11n-pose)</option>
                 </select>
               </div>
 
@@ -3086,69 +3176,145 @@ export default function AdminPortal() {
 
           {/* Main Visual Stream & Telemetry Layout */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left 8 Cols: Video Stream Viewport */}
-            <div className="lg:col-span-8 bg-slate-950 rounded-3xl p-4 border border-slate-800 shadow-xl flex flex-col justify-between">
-              <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
-                {aiState.running ? (
-                  <img
-                    key={streamKey}
-                    src={aiState.streamUrl || '/api/ai/video_feed'}
-                    alt="AI Video Feed"
-                    className="w-full h-full object-contain"
-                    onError={(e) => {
-                      if (!e.target.src.includes('127.0.0.1')) {
-                        e.target.src = 'http://127.0.0.1:5001/video_feed';
-                      }
-                    }}
-                  />
-                ) : (
-                  <div className="text-center p-8 text-slate-500">
-                    <Video className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                    <p className="text-sm font-bold text-slate-400">Camera AI Giám Sát Đang Tạm Dừng</p>
-                    <p className="text-xs text-slate-600 mt-1">Bấm nút "Khởi Động Camera AI" phía trên để mở luồng hình ảnh trực tiếp.</p>
+            {/* Left 8 Cols: Dual Video Stream Viewports */}
+            <div className="lg:col-span-8 space-y-6">
+              {/* Window 1: Shelf / Product Camera */}
+              <div className="bg-slate-950 rounded-3xl p-4 border border-slate-800 shadow-xl flex flex-col justify-between">
+                <div className="flex items-center justify-between px-1 pb-2 text-xs text-slate-300">
+                  <span className="font-bold flex items-center gap-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
+                    Cửa Sổ 1: Camera Kệ Hàng (Nhận Diện Vật Phẩm &amp; Tay Chạm)
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">SRC {aiState.source}</span>
+                </div>
+                <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
+                  {aiState.running ? (
+                    <img
+                      key={streamKey}
+                      src={aiState.streamUrl || '/api/ai/video_feed'}
+                      alt="AI Video Feed"
+                      className="w-full h-full object-contain"
+                      onError={(e) => {
+                        if (!e.target.src.includes('127.0.0.1')) {
+                          e.target.src = 'http://127.0.0.1:5001/video_feed';
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div className="text-center p-8 text-slate-500">
+                      <Video className="w-12 h-12 mx-auto mb-3 opacity-30" />
+                      <p className="text-sm font-bold text-slate-400">Camera AI Giám Sát Đang Tạm Dừng</p>
+                      <p className="text-xs text-slate-600 mt-1">Bấm nút "Khởi Động Camera AI" phía trên để mở luồng hình ảnh trực tiếp.</p>
+                      <button
+                        onClick={toggleAi}
+                        className="mt-4 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition"
+                      >
+                        Bật Camera Ngay
+                      </button>
+                    </div>
+                  )}
+
+                  {/* HUD Overlay Badges */}
+                  {aiState.running && (
+                    <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700 text-[11px] text-white">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                      <span className="font-bold">LIVE</span>
+                      <span className="text-slate-400 font-mono">| {aiState.fps} FPS</span>
+                      <span className="text-slate-400 font-mono">| Dev: {aiState.device}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Bottom Stream Status Info */}
+                <div className="mt-3 flex flex-wrap items-center justify-between text-xs text-slate-400 px-2 gap-2">
+                  <span>Độ phân giải: <strong>{aiState.resolution?.[0]} x {aiState.resolution?.[1]} px</strong></span>
+                  <div className="flex items-center gap-3">
+                    <span>Luồng: <strong className="text-purple-400 font-mono">/api/ai/video_feed</strong></span>
                     <button
-                      onClick={toggleAi}
-                      className="mt-4 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition"
+                      onClick={() => setStreamKey(Date.now())}
+                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
+                      title="Tải lại luồng video"
                     >
-                      Bật Camera Ngay
+                      <RefreshCw className="w-3 h-3" /> Tải lại luồng
                     </button>
                   </div>
-                )}
-
-                {/* HUD Overlay Badges */}
-                {aiState.running && (
-                  <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700 text-[11px] text-white">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-                    <span className="font-bold">LIVE</span>
-                    <span className="text-slate-400 font-mono">| {aiState.fps} FPS</span>
-                    <span className="text-slate-400 font-mono">| Dev: {aiState.device}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Bottom Stream Status Info */}
-              <div className="mt-3 flex flex-wrap items-center justify-between text-xs text-slate-400 px-2 gap-2">
-                <span>Độ phân giải: <strong>{aiState.resolution?.[0]} x {aiState.resolution?.[1]} px</strong></span>
-                <div className="flex items-center gap-3">
-                  <span>Luồng: <strong className="text-purple-400 font-mono">/api/ai/video_feed</strong></span>
-                  <button
-                    onClick={() => setStreamKey(Date.now())}
-                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
-                    title="Tải lại luồng video"
-                  >
-                    <RefreshCw className="w-3 h-3" /> Tải lại luồng
-                  </button>
                 </div>
               </div>
+
+              {/* Window 2 (Below): Person / Customer Re-ID Camera */}
+              {(aiConfigForm.dual_cam || aiState.dual_cam) && (
+                <div className="bg-slate-950 rounded-3xl p-4 border border-amber-500/30 shadow-xl flex flex-col justify-between">
+                  <div className="flex items-center justify-between px-1 pb-2 text-xs text-slate-300">
+                    <span className="font-bold flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+                      Cửa Sổ 2: Camera Theo Dõi Khách Hàng (Định Danh Dáng / Áo / Mặt)
+                    </span>
+                    <span className="font-mono text-[11px] text-amber-300">SRC {aiState.person_source ?? aiConfigForm.person_source}</span>
+                  </div>
+                  <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
+                    {aiState.running && aiState.dual_cam ? (
+                      <img
+                        key={`person-${streamKey}`}
+                        src={aiState.personStreamUrl || '/api/ai/video_feed_person'}
+                        alt="Person Re-ID Video Feed"
+                        className="w-full h-full object-contain"
+                        onError={(e) => {
+                          if (!e.target.src.includes('127.0.0.1')) {
+                            e.target.src = 'http://127.0.0.1:5001/video_feed_person';
+                          }
+                        }}
+                      />
+                    ) : (
+                      <div className="text-center p-8 text-slate-500">
+                        <Users className="w-10 h-10 mx-auto mb-2 opacity-30" />
+                        <p className="text-sm font-bold text-slate-400">
+                          {aiState.running ? 'Hãy bấm "Áp Dụng Cài Đặt" để bật Camera Khách Hàng' : 'Camera Theo Dõi Khách Hàng Đang Tạm Dừng'}
+                        </p>
+                      </div>
+                    )}
+
+                    {aiState.running && aiState.dual_cam && (
+                      <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-amber-500/40 text-[11px] text-white">
+                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                        <span className="font-bold">PERSON CAM</span>
+                        <span className="text-slate-300 font-mono">| {aiState.person_fps || 0} FPS</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between text-xs text-slate-400 px-2 gap-2">
+                    <span>Độ phân giải: <strong>{aiState.person_resolution?.[0] || 640} x {aiState.person_resolution?.[1] || 480} px</strong></span>
+                    <div className="flex items-center gap-3">
+                      <span>Luồng: <strong className="text-amber-300 font-mono">/api/ai/video_feed_person</strong></span>
+                      <button
+                        onClick={() => setStreamKey(Date.now())}
+                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Tải lại luồng
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Right 4 Cols: Telemetry & Detections Analysis */}
             <div className="lg:col-span-4 space-y-6">
               {/* Customer Engagement Card */}
               <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-3">
-                  Trạng Thái Khách Hàng Trước Kệ
-                </h3>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    Trạng Thái Khách Hàng Trước Kệ
+                  </h3>
+                  <button
+                    onClick={resetAiCustomers}
+                    disabled={!aiState.running}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-[11px] font-bold transition flex items-center gap-1"
+                    title="Xóa ID cũ (C002, C003...) và lịch sử chạm món để nhận diện lại từ C001"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Làm mới ID
+                  </button>
+                </div>
 
                 <div className={`p-4 rounded-2xl border transition flex items-center gap-3.5 ${
                   aiState.customer_detected
@@ -3171,6 +3337,107 @@ export default function AdminPortal() {
                     </p>
                   </div>
                 </div>
+
+                {aiState.customer_detected && Array.isArray(aiState.customers_present) && aiState.customers_present.length > 0 && (
+                  <div className="mt-3 space-y-2">
+                    {aiState.customers_present.map((person, idx) => {
+                      const cid = person.customer_id;
+                      const assignedName = person.display_name || (cid ? aiState.customer_labels?.[cid] : null);
+                      const isEditing = cid && editingAiCustomerId === cid;
+                      const isReturning = person.reason === 'returned' || person.reason === 'face_anchor_returned';
+                      const isNew = person.reason === 'new_customer';
+
+                      return (
+                        <div key={cid || `pending-${idx}`} className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`px-2 py-0.5 rounded-lg font-mono font-bold text-[11px] shrink-0 ${
+                                cid ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                {cid || 'PENDING'}
+                              </span>
+                              <div className="truncate">
+                                <span className="font-bold text-slate-900">
+                                  {assignedName ? assignedName : (cid ? `Khách ${cid}` : 'Đang nhận diện...')}
+                                </span>
+                                <span className="ml-1.5 text-[10px] text-slate-500 font-mono">
+                                  ({Math.round((person.confidence || 0) * 100)}%)
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {cid && (
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  isReturning
+                                    ? 'bg-indigo-100 text-indigo-700'
+                                    : isNew
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-slate-200 text-slate-700'
+                                }`}>
+                                  {isReturning ? 'Quay lại' : isNew ? 'Mới vào' : 'Đang theo dõi'}
+                                </span>
+                              )}
+                              {cid && (
+                                <button
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingAiCustomerId(null);
+                                    } else {
+                                      setEditingAiCustomerId(cid);
+                                      setAiCustomerNameInput(assignedName || '');
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-[10px] font-bold text-slate-700 transition"
+                                >
+                                  {isEditing ? 'Đóng' : 'Đặt tên'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isEditing && (
+                            <div className="mt-2 pt-2 border-t border-slate-200 flex flex-col gap-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={aiCustomerNameInput}
+                                  onChange={(e) => setAiCustomerNameInput(e.target.value)}
+                                  placeholder="Nhập tên (vd: Thắng)..."
+                                  className="flex-1 px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-blue-500"
+                                />
+                                <button
+                                  onClick={() => saveAiCustomerLabel(cid, aiCustomerNameInput)}
+                                  className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold transition"
+                                >
+                                  Lưu
+                                </button>
+                              </div>
+                              {customers && customers.filter((u) => u.role !== 'admin').length > 0 && (
+                                <select
+                                  value=""
+                                  onChange={(e) => {
+                                    if (e.target.value) {
+                                      saveAiCustomerLabel(cid, e.target.value);
+                                    }
+                                  }}
+                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:outline-none"
+                                >
+                                  <option value="">-- Hoặc chọn nhanh khách trong hệ thống --</option>
+                                  {customers.filter((u) => u.role !== 'admin').map((u) => (
+                                    <option key={u._id} value={u.name}>
+                                      {u.name} ({u.rfid_card_id || u._id})
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Detected Products Breakdown */}
@@ -3200,6 +3467,44 @@ export default function AdminPortal() {
                         <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 font-mono font-bold rounded-lg text-xs">
                           x{count} món
                         </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Recent Cross-Camera Interactions */}
+              <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex flex-col">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    Liên Kết 2 Camera (Ai Chạm Món Gì)
+                  </h3>
+                  <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full">
+                    {aiState.dual_cam ? 'Dual-Cam ON' : 'Single Cam'}
+                  </span>
+                </div>
+
+                <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
+                  {(!aiState.recent_interactions || aiState.recent_interactions.length === 0) ? (
+                    <div className="text-center py-5 text-slate-400 text-xs">
+                      Chưa ghi nhận tương tác chạm/cầm sản phẩm nào.
+                    </div>
+                  ) : (
+                    aiState.recent_interactions.map((ev, idx) => (
+                      <div key={`${ev.customer_id || 'x'}-${ev.product || idx}`} className="p-2.5 bg-amber-50/70 rounded-xl border border-amber-200 flex items-center justify-between text-xs">
+                        <div className="min-w-0 truncate">
+                          <span className="font-bold text-slate-900">
+                            {(ev.customer_id && aiState.customer_labels?.[ev.customer_id]) || ev.display_name || `Khách ${ev.customer_id}`}
+                          </span>
+                          <span className="text-slate-500 mx-1">→</span>
+                          <span className="font-bold text-emerald-700">{ev.product}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 ml-2">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">
+                            {ev.action || 'Có cầm'}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">{ev.time}</span>
+                        </div>
                       </div>
                     ))
                   )}

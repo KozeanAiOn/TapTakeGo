@@ -1,0 +1,10 @@
+path: C:\Users\thang\Desktop\TapTakeGo\ai\datasets\drinks_custom
+train: images/train
+val: images/val
+names:
+  0: Monster
+  1: Monster_Zero
+  2: Coca
+  3: Coca_Zero
+  4: Pepsi
+  5: Sting
