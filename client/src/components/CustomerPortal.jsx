@@ -328,13 +328,15 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
               <p className="font-mono font-bold tracking-wider text-base">{currentUser?.rfid_card_id || 'CHƯA CẤP THẺ'}</p>
             </div>
           </div>
-          <div className="bg-white p-1.5 rounded-xl shadow-sm">
-            <img 
-              src={`/api/settings/qr-image?text=${encodeURIComponent(currentUser?.rfid_card_id || 'DEMO')}`}
-              alt="QR Card"
-              className="w-10 h-10 object-contain rounded-lg"
-            />
-          </div>
+          {currentUser?.rfid_card_id && (
+            <div className="bg-white p-1.5 rounded-xl shadow-sm">
+              <img 
+                src={`/api/settings/qr-image?text=${encodeURIComponent(currentUser.rfid_card_id)}`}
+                alt="QR Card"
+                className="w-10 h-10 object-contain rounded-lg"
+              />
+            </div>
+          )}
         </div>
 
         {/* Quick Auth Actions */}

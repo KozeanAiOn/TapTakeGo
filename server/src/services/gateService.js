@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import store from '../db/store.js';
 import { handleCustomerEntry, handleCustomerAtGate, getUserActiveCart, emitRealtime } from './cartService.js';
+import { syncCustomerEntryToCamera, syncCustomerExitToCamera } from '../routes/aiRoutes.js';
 
 const SCAN_COOLDOWN_MS = 2500; // 2.5s anti-bounce for physical RFID scanner
 
@@ -101,19 +102,30 @@ export async function processScan({ uid, source = 'RFID' } = {}) {
   const src = source === 'DEMO' ? 'DEMO' : 'RFID';
 
   if (!user) {
-    // Auto-register new visitor with this RFID card
-    user = {
-      _id: 'usr_' + Date.now().toString(36),
-      name: `Khách Thẻ #${canonical.replace(/\s+/g, '').slice(-4)}`,
-      phone_number: '09' + Math.floor(10000000 + Math.random() * 90000000),
-      password: '123',
-      rfid_card_id: canonical,
-      role: 'customer',
-      is_in_store: false,
-      created_at: new Date().toISOString()
+    const event = logGateEvent({
+      uid: canonical,
+      mode: 'UNKNOWN',
+      source: src,
+      customerId: null,
+      customerName: null,
+      result: 'DENIED',
+      reason: 'CARD_NOT_REGISTERED',
+      visitId: null
+    });
+    const msg = `Thẻ ${canonical} chưa được gán cho tài khoản nào! Hãy mở "Tạo Tài Khoản Mới" (hoặc sửa thẻ khách) rồi quẹt lại thẻ này để gắn UID.`;
+    emitRealtime('gate_scan_event', {
+      type: 'UNREGISTERED',
+      uid: canonical,
+      event,
+      message: msg
+    });
+    return {
+      ok: false,
+      unregistered: true,
+      uid: canonical,
+      event,
+      error: msg
     };
-    store.data.users.push(user);
-    store.saveData();
   }
 
   // Record scan timestamp for cooldown
@@ -125,6 +137,7 @@ export async function processScan({ uid, source = 'RFID' } = {}) {
   if (!isCurrentlyInStore) {
     // ====== MODE: ENTRY ======
     const entryResult = await handleCustomerEntry(user.rfid_card_id || canonical);
+    syncCustomerEntryToCamera(user).catch(() => {});
 
     const visit = {
       id: makeId('VS'),
@@ -225,6 +238,7 @@ export async function processScan({ uid, source = 'RFID' } = {}) {
     } else {
       // Empty cart or already paid: Direct exit allowed!
       user.is_in_store = false;
+      syncCustomerExitToCamera(user).catch(() => {});
       if (activeCart) {
         activeCart.status = 'Completed';
         activeCart.updated_at = new Date().toISOString();

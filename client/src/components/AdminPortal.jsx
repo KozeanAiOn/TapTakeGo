@@ -101,6 +101,7 @@ export default function AdminPortal() {
   const [rfidPortConnected, setRfidPortConnected] = useState(false);
   const [rfidPortConnecting, setRfidPortConnecting] = useState(false);
   const [rfidLastScan, setRfidLastScan] = useState(null);
+  const [lastScannedUid, setLastScannedUid] = useState('');
   const [rfidError, setRfidError] = useState('');
   const [showAddCardModal, setShowAddCardModal] = useState(false);
   const [showEditCardModal, setShowEditCardModal] = useState(false);
@@ -114,6 +115,7 @@ export default function AdminPortal() {
   const rfidPortRef = useRef(null);
   const rfidReaderRef = useRef(null);
   const rfidKeepReadingRef = useRef(false);
+  const rfidCaptureTargetRef = useRef(null); // 'add_account' | 'add_card' | 'edit_card' | null
 
   // Camera AI State (Integrated from C:\yolo_shelf)
   const [aiState, setAiState] = useState({
@@ -281,6 +283,13 @@ export default function AdminPortal() {
     usbTargetSlotRef.current = (usbTargetSlotId || 'KH1_1').trim().toUpperCase() || 'KH1_1';
   }, [usbTargetSlotId]);
 
+  useEffect(() => {
+    if (showAddAccountModal) rfidCaptureTargetRef.current = 'add_account';
+    else if (showEditCardModal) rfidCaptureTargetRef.current = 'edit_card';
+    else if (showAddCardModal) rfidCaptureTargetRef.current = 'add_card';
+    else rfidCaptureTargetRef.current = null;
+  }, [showAddAccountModal, showEditCardModal, showAddCardModal]);
+
   const fetchAll = async () => {
     setLoading(true);
     await Promise.all([
@@ -307,9 +316,33 @@ export default function AdminPortal() {
     }
   };
 
+  const handleSerialUid = async (rawUid) => {
+    const cleanUid = String(rawUid || '').trim().toUpperCase();
+    if (!cleanUid) return;
+    setLastScannedUid(cleanUid);
+    const target = rfidCaptureTargetRef.current;
+    if (target === 'add_account') {
+      setNewAccForm((prev) => ({ ...prev, rfid_card_id: cleanUid }));
+      setStatusMsg(`✓ Đã tự điền mã thẻ RFID "${cleanUid}" vào form tạo tài khoản!`);
+      return;
+    }
+    if (target === 'edit_card') {
+      setEditCardUid(cleanUid);
+      setStatusMsg(`✓ Đã quét thẻ mới "${cleanUid}" vào form cập nhật!`);
+      return;
+    }
+    if (target === 'add_card') {
+      setNewCardForm((prev) => ({ ...prev, uid: cleanUid }));
+      setStatusMsg(`✓ Đã tự điền mã thẻ "${cleanUid}"!`);
+      return;
+    }
+    await handleScanCard(cleanUid, 'RFID_USB');
+  };
+
   const handleScanCard = async (uid, source = 'RFID') => {
     try {
       setRfidError('');
+      if (uid) setLastScannedUid(String(uid).trim().toUpperCase());
       const res = await apiFetch('/gate/scan', {
         method: 'POST',
         body: JSON.stringify({ uid, source })
@@ -380,11 +413,11 @@ export default function AdminPortal() {
           try {
             const parsed = JSON.parse(line);
             if (parsed.uid) {
-              await handleScanCard(parsed.uid, 'RFID_USB');
+              await handleSerialUid(parsed.uid);
             }
           } catch {
             if (/^[0-9A-Fa-f\s]{8,24}$/.test(line)) {
-              await handleScanCard(line, 'RFID_USB');
+              await handleSerialUid(line);
             }
           }
         }
@@ -2843,34 +2876,35 @@ export default function AdminPortal() {
               </div>
             </div>
 
-            {/* Quick 5 Test Cards Buttons */}
+            {/* Quick Registered Customer Card Buttons */}
             <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800">
-              <span className="text-xs font-bold text-slate-400">Chạm Nhanh:</span>
-              {[
-                { id: 'C001', name: 'Khách 001', uid: '4F BC 4B 41' },
-                { id: 'C002', name: 'Khách 002', uid: 'A8 7C 78 41' },
-                { id: 'C003', name: 'Khách 003', uid: '48 75 4B 41' },
-                { id: 'C004', name: 'Khách 004', uid: '4E 88 78 41' },
-                { id: 'C005', name: 'Khách 005', uid: '9A 8A 77 41' },
-              ].map((card) => {
-                const isInside = gateData.customers?.find((c) => c.uid === card.uid)?.is_in_store;
-                return (
-                  <button
-                    key={card.id}
-                    onClick={() => handleScanCard(card.uid, 'ADMIN_MANUAL')}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                      isInside
-                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow'
-                        : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                    }`}
-                    title={isInside ? 'Nhấn để quét RA' : 'Nhấn để quét VÀO'}
-                  >
-                    <span className={`w-2 h-2 rounded-full ${isInside ? 'bg-white animate-pulse' : 'bg-slate-500'}`}></span>
-                    <span>{card.id} ({card.name})</span>
-                    <span className="text-[10px] opacity-80">{isInside ? '[Ở TRONG]' : '[Ở NGOÀI]'}</span>
-                  </button>
-                );
-              })}
+              <span className="text-xs font-bold text-slate-400">Chạm Nhanh Khách Đã Đăng Ký:</span>
+              {(!gateData.customers || gateData.customers.length === 0) ? (
+                <span className="text-xs text-slate-400 italic">
+                  Chưa có khách hàng nào — hãy tạo tài khoản khách ở mục Khách Hàng (kèm mã thẻ RFID).
+                </span>
+              ) : (
+                gateData.customers.map((card) => {
+                  const isInside = Boolean(card.is_in_store);
+                  return (
+                    <button
+                      key={card.id}
+                      onClick={() => handleScanCard(card.uid, 'ADMIN_MANUAL')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+                        isInside
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow'
+                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                      }`}
+                      title={`Thẻ ${card.uid} — ${isInside ? 'Nhấn để quét RA' : 'Nhấn để quét VÀO'}`}
+                    >
+                      <span className={`w-2 h-2 rounded-full ${isInside ? 'bg-white animate-pulse' : 'bg-slate-500'}`}></span>
+                      <span>{card.name}</span>
+                      <span className="text-[10px] font-mono opacity-75">({card.uid})</span>
+                      <span className="text-[10px] opacity-90">{isInside ? '[Ở TRONG]' : '[Ở NGOÀI]'}</span>
+                    </button>
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -3424,9 +3458,9 @@ export default function AdminPortal() {
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className={`px-2 py-0.5 rounded-lg font-mono font-bold text-[11px] shrink-0 ${
-                                cid ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'
+                                assignedName ? 'bg-emerald-100 text-emerald-800' : cid ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'
                               }`}>
-                                {cid || 'PENDING'}
+                                {assignedName ? 'Đã định danh' : (cid || 'PENDING')}
                               </span>
                               <div className="truncate">
                                 <span className="font-bold text-slate-900">
@@ -3923,14 +3957,30 @@ export default function AdminPortal() {
                   </div>
 
                   <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Mã thẻ RFID (Tùy chọn)</label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-bold text-slate-700">Mã thẻ RFID (UID của thẻ)</label>
+                      {lastScannedUid && (
+                        <button
+                          type="button"
+                          onClick={() => setNewAccForm({ ...newAccForm, rfid_card_id: lastScannedUid })}
+                          className="text-[11px] font-bold text-blue-600 hover:underline font-mono"
+                        >
+                          Dùng thẻ vừa quét ({lastScannedUid})
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={newAccForm.rfid_card_id}
                       onChange={(e) => setNewAccForm({ ...newAccForm, rfid_card_id: e.target.value })}
-                      placeholder="Bỏ trống để tự tạo mã thẻ mới"
-                      className="w-full px-3.5 py-2 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none"
+                      placeholder="Quẹt thẻ qua đầu đọc USB hoặc nhập UID (VD: 4F BC 4B 41)"
+                      className="w-full px-3.5 py-2 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none focus:border-blue-500"
                     />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {rfidPortConnected
+                        ? '📡 Đầu đọc RFID USB đang kết nối: chạm thẻ vào đầu đọc ngay lúc này để tự động điền UID!'
+                        : '💡 Mẹo: Kết nối đầu đọc RFID USB ở tab Cổng Vào RFID trước, sau đó chạm thẻ khi mở bảng này để tự điền UID.'}
+                    </p>
                   </div>
 
                   <div className="pt-2 flex gap-2">

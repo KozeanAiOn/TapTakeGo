@@ -4,6 +4,15 @@ import { handleCustomerEntry, emitRealtime } from '../services/cartService.js';
 
 const router = express.Router();
 
+function normalizeRfidUid(value) {
+  if (typeof value !== 'string') return '';
+  const clean = value.toUpperCase().replace(/[\s:\-_]/g, '');
+  if (/^[0-9A-F]{8,20}$/.test(clean) && clean.length % 2 === 0) {
+    return clean.match(/../g).join(' ');
+  }
+  return value.trim().toUpperCase();
+}
+
 // Helper to sanitize user object (don't leak plain password in lists)
 function sanitizeUser(user) {
   if (!user) return null;
@@ -28,8 +37,17 @@ router.post('/register', (req, res) => {
     return res.status(400).json({ success: false, message: 'Số điện thoại này đã được đăng ký tài khoản trước đó' });
   }
 
-  // Generate unique RFID Card ID if user doesn't have a physical one
-  const generatedRfid = rfid_card_id?.trim() || ('RFID_' + Math.floor(100000 + Math.random() * 900000).toString(16).toUpperCase());
+  // Normalize UID if provided, else generate unique RFID Card ID
+  const normInputRfid = rfid_card_id ? normalizeRfidUid(String(rfid_card_id)) : '';
+  if (normInputRfid) {
+    const uidConflict = store.data.users.find(
+      (u) => normalizeRfidUid(u.rfid_card_id) === normInputRfid
+    );
+    if (uidConflict) {
+      return res.status(409).json({ success: false, message: `Thẻ RFID ${normInputRfid} đã được gán cho tài khoản ${uidConflict.name}` });
+    }
+  }
+  const generatedRfid = normInputRfid || '';
 
   const newUser = {
     _id: 'usr_' + Date.now().toString(36),
@@ -237,7 +255,16 @@ router.post('/admin/create-account', (req, res) => {
     return res.status(400).json({ success: false, message: 'Tài khoản/SĐT này đã tồn tại' });
   }
 
-  const generatedRfid = rfid_card_id?.trim() || ('RFID_' + Math.floor(100000 + Math.random() * 900000).toString(16).toUpperCase());
+  const normInputRfid = rfid_card_id ? normalizeRfidUid(String(rfid_card_id)) : '';
+  if (normInputRfid) {
+    const uidConflict = store.data.users.find(
+      (u) => normalizeRfidUid(u.rfid_card_id) === normInputRfid
+    );
+    if (uidConflict) {
+      return res.status(409).json({ success: false, message: `Thẻ RFID ${normInputRfid} đã được gán cho tài khoản ${uidConflict.name}` });
+    }
+  }
+  const generatedRfid = normInputRfid || '';
   const newUser = {
     _id: 'usr_' + Date.now().toString(36),
     name: name.trim(),

@@ -59,7 +59,6 @@ export default function App() {
   const [regName, setRegName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPass, setRegPass] = useState('');
-  const [regRfid, setRegRfid] = useState('');
 
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -116,8 +115,7 @@ export default function App() {
         body: JSON.stringify({
           name: regName,
           phone_number: regPhone,
-          password: regPass,
-          rfid_card_id: regRfid || undefined
+          password: regPass
         })
       });
       setAuthSuccess('Đăng ký tài khoản thành công! Đang chuyển vào cửa hàng...');
@@ -335,25 +333,6 @@ export default function App() {
                     className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Mã thẻ RFID (Tùy chọn)
-                </label>
-                <div className="relative">
-                  <CreditCard className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    value={regRfid}
-                    onChange={(e) => setRegRfid(e.target.value)}
-                    placeholder="Bỏ trống nếu muốn hệ thống tự cấp thẻ"
-                    className="w-full pl-9 pr-3.5 py-2 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none"
-                  />
-                </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  Hệ thống sẽ tự động cấp một mã thẻ RFID và mã QR định danh cho bạn.
-                </p>
               </div>
 
               <button

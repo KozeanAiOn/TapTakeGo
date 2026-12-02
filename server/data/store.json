@@ -10,6 +10,16 @@
       "role": "admin",
       "is_in_store": false,
       "created_at": "2026-11-01T00:00:00.000Z"
+    },
+    {
+      "_id": "usr_real_A",
+      "name": "Nguyen Van A",
+      "phone_number": "0911223344",
+      "password": "123",
+      "rfid_card_id": "4F BC 4B 41",
+      "role": "customer",
+      "is_in_store": true,
+      "created_at": "2026-12-02T20:35:24.001Z"
     }
   ],
   "products": [
@@ -1640,6 +1650,28 @@
         "amount": 0,
         "content": "TTG6106"
       }
+    },
+    {
+      "_id": "cart_mx6l4vs2_4qiu",
+      "order_code": "TTG6060",
+      "user_id": "usr_real_A",
+      "customer_name": "Nguyen Van A",
+      "phone_number": "0911223344",
+      "rfid_card_id": "4F BC 4B 41",
+      "items": [],
+      "total_amount": 0,
+      "status": "Shopping",
+      "created_at": "2026-12-02T20:35:24.002Z",
+      "updated_at": "2026-12-02T20:35:24.002Z",
+      "vietQR": {
+        "vietQrUrl": "https://img.vietqr.io/image/ICB-0763644017-compact2.png?amount=0&addInfo=TTG6060&accountName=TAP%20TAKE%20GO%20STORE_THANG",
+        "base64QR": "data:image/png;base64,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",
+        "bankId": "ICB",
+        "bankAccount": "0763644017",
+        "accountName": "TAP TAKE GO STORE_THANG",
+        "amount": 0,
+        "content": "TTG6060"
+      }
     }
   ],
   "orders": [
@@ -2308,8 +2340,8 @@
   "activeGate": {
     "entryGateOpen": false,
     "exitGateOpen": false,
-    "activeShopperId": "usr_c005",
-    "lastEntryTime": "2026-11-25T10:11:09.228Z"
+    "activeShopperId": "usr_real_A",
+    "lastEntryTime": "2026-12-02T20:35:24.026Z"
   },
   "physicalShelves": [
     {
@@ -3857,6 +3889,30 @@
       "result": "GRANTED",
       "reason": "ENTRY_RECORDED",
       "visitId": "VS-MWVYR4TU-A9A3EB"
+    },
+    {
+      "id": "EV-MX6L4VS1-B3A1DB",
+      "time": "2026-12-02T20:35:24.001Z",
+      "uid": "11 22 33 44",
+      "mode": "UNKNOWN",
+      "source": "RFID",
+      "customerId": null,
+      "customerName": null,
+      "result": "DENIED",
+      "reason": "CARD_NOT_REGISTERED",
+      "visitId": null
+    },
+    {
+      "id": "EV-MX6L4VSV-0CA02C",
+      "time": "2026-12-02T20:35:24.031Z",
+      "uid": "4F BC 4B 41",
+      "mode": "ENTRY",
+      "source": "RFID",
+      "customerId": "usr_real_A",
+      "customerName": "Nguyen Van A",
+      "result": "GRANTED",
+      "reason": "ENTRY_RECORDED",
+      "visitId": "VS-MX6L4VSV-8523BE"
     }
   ],
   "gateVisits": [
@@ -4506,6 +4562,16 @@
       "customerName": "Khách hàng 005",
       "uid": "9A 8A 77 41",
       "entryAt": "2026-11-25T10:11:09.234Z",
+      "exitAt": null,
+      "entrySource": "RFID",
+      "exitSource": null
+    },
+    {
+      "id": "VS-MX6L4VSV-8523BE",
+      "customerId": "usr_real_A",
+      "customerName": "Nguyen Van A",
+      "uid": "4F BC 4B 41",
+      "entryAt": "2026-12-02T20:35:24.031Z",
       "exitAt": null,
       "entrySource": "RFID",
       "exitSource": null

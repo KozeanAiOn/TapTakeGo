@@ -14,6 +14,7 @@ const router = express.Router();
 let aiProcess = null;
 let customerLabels = {};
 let customerUserMap = {}; // Maps AI customer_id (e.g. 'C001') -> Store User._id
+let pendingCameraEntries = []; // Queue of RFID-entered customers waiting to appear on Camera AI
 let aiConfig = {
   port: 5001,
   source: 1, // Shelf / Product camera (Camo)
@@ -187,10 +188,109 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   };
 }
 
+/**
+ * Sync a customer's real name & user_id to Camera AI as soon as they tap RFID to ENTER.
+ */
+export async function syncCustomerEntryToCamera(user) {
+  if (!user || user.role === 'admin') return;
+  const now = Date.now();
+  pendingCameraEntries = pendingCameraEntries.filter(
+    (p) => p.user_id !== user._id && now - p.ts < 180000
+  );
+  pendingCameraEntries.push({
+    user_id: user._id,
+    name: user.name,
+    rfid_card_id: user.rfid_card_id,
+    ts: now
+  });
+
+  // If already bound to a C0xx ID, ensure label matches current name
+  for (const [cid, uid] of Object.entries(customerUserMap)) {
+    if (uid === user._id) {
+      customerLabels[cid] = user.name;
+      forwardControl({ customer_id: cid, customer_name: user.name }).catch(() => {});
+      return;
+    }
+  }
+
+  // Try immediate push to Python Camera AI
+  forwardControl({
+    bind_customer_entry: { user_id: user._id, name: user.name }
+  }).catch(() => {});
+}
+
+/**
+ * Clear pending/active AI camera binding when a customer taps RFID to EXIT.
+ */
+export async function syncCustomerExitToCamera(user) {
+  if (!user) return;
+  pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== user._id);
+  const removedCids = [];
+  for (const [cid, uid] of Object.entries(customerUserMap)) {
+    if (uid === user._id) {
+      removedCids.push(cid);
+      delete customerUserMap[cid];
+      delete customerLabels[cid];
+    }
+  }
+  forwardControl({
+    unbind_customer_exit: { user_id: user._id, name: user.name, customer_ids: removedCids }
+  }).catch(() => {});
+}
+
+async function autoSyncLabelsWithStats(liveStats) {
+  if (!liveStats || !Array.isArray(liveStats.customers_present)) return;
+  const pyLabels = liveStats.customer_labels || {};
+
+  // 1. Absorb any auto-bindings created on the Python side into Node's customerLabels & customerUserMap
+  for (const [cid, cname] of Object.entries(pyLabels)) {
+    if (cname && !customerLabels[cid]) {
+      customerLabels[cid] = cname;
+    }
+    if (cname && !customerUserMap[cid]) {
+      const matched = (store.data.users || []).find(
+        (u) => u.role !== 'admin' && (u.name || '').toLowerCase().trim() === String(cname).toLowerCase().trim()
+      );
+      if (matched) {
+        customerUserMap[cid] = matched._id;
+        pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== matched._id);
+      }
+    }
+  }
+
+  // 2. Any AI customer_id without a name yet -> bind from unassigned in-store RFID customers
+  const assignedUserIds = new Set(Object.values(customerUserMap));
+  const openVisits = store.data.gateVisits || [];
+  const inStoreUsers = (store.data.users || [])
+    .filter((u) => u.role !== 'admin' && u.is_in_store && !assignedUserIds.has(u._id))
+    .sort((a, b) => {
+      const va = openVisits.find((v) => v.customerId === a._id && !v.exitAt)?.entryAt || a.created_at || '';
+      const vb = openVisits.find((v) => v.customerId === b._id && !v.exitAt)?.entryAt || b.created_at || '';
+      return new Date(va) - new Date(vb);
+    });
+
+  for (const person of liveStats.customers_present) {
+    const cid = person?.customer_id;
+    if (!cid) continue;
+    if (!customerLabels[cid] && inStoreUsers.length > 0) {
+      const target = inStoreUsers.shift();
+      customerLabels[cid] = target.name;
+      customerUserMap[cid] = target._id;
+      pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== target._id);
+      person.display_name = target.name;
+      liveStats.customer_labels = { ...(liveStats.customer_labels || {}), [cid]: target.name };
+      forwardControl({ customer_id: cid, customer_name: target.name }).catch(() => {});
+    } else if (customerLabels[cid] && !person.display_name) {
+      person.display_name = customerLabels[cid];
+    }
+  }
+}
+
 // 1. GET AI STATUS
 router.get('/status', async (req, res) => {
   const isProcessActive = Boolean(aiProcess && !aiProcess.killed);
   const liveStats = await fetchPythonStatus(aiConfig.port);
+  await autoSyncLabelsWithStats(liveStats);
 
   res.json({
     success: true,
@@ -427,6 +527,7 @@ router.post('/label-customer', async (req, res) => {
 router.post('/reset-customers', async (req, res) => {
   Object.keys(customerLabels).forEach((k) => delete customerLabels[k]);
   Object.keys(customerUserMap).forEach((k) => delete customerUserMap[k]);
+  pendingCameraEntries = [];
   try {
     await forwardControl({ reset_customers: true });
     res.json({ success: true, customer_labels: {}, message: 'Đã làm mới toàn bộ ID khách hàng và lịch sử chạm món.' });

@@ -98,6 +98,7 @@ class AIState:
         self.customer_count = 0
         self.customers_present = []
         self.customer_labels = {}
+        self.pending_entry_bindings = []
         self.recent_interactions = []
         self.recent_pickup_events = []
         self.last_frame_jpeg = None
@@ -378,9 +379,20 @@ def run_person_recognition(
                 fvs = face_gallery.setdefault(d.customer_id, [])
                 if len(fvs) < 12 and all(reid_cosine(obs.face_feature, v) < 0.94 for v in fvs):
                     fvs.append(obs.face_feature.copy())
+            if d.customer_id not in labels_map and state.pending_entry_bindings:
+                now_bind_ts = time.time()
+                with state.lock:
+                    state.pending_entry_bindings = [
+                        pb for pb in state.pending_entry_bindings
+                        if (now_bind_ts - pb.get("ts", 0)) <= 120.0
+                    ]
+                    if d.customer_id not in state.customer_labels and state.pending_entry_bindings:
+                        pb = state.pending_entry_bindings.pop(0)
+                        state.customer_labels[d.customer_id] = pb["name"]
+                        labels_map[d.customer_id] = pb["name"]
             custom_name = labels_map.get(d.customer_id)
             short_name = _ascii_label(custom_name) if custom_name else None
-            label = f"{short_name} [{d.customer_id}] ({obs.confidence*100:.0f}%)" if short_name else f"Khach {d.customer_id} ({obs.confidence*100:.0f}%)"
+            label = f"{short_name} ({obs.confidence*100:.0f}%)" if short_name else f"Khach {d.customer_id} ({obs.confidence*100:.0f}%)"
             color = (255, 200, 0)
             valid_people += 1
             customers_present.append({
@@ -395,7 +407,7 @@ def run_person_recognition(
             cid_hold = last_track_cid[obs.track]
             custom_name = labels_map.get(cid_hold)
             short_name = _ascii_label(custom_name) if custom_name else None
-            label = f"{short_name} [{cid_hold}] ({obs.confidence*100:.0f}%)" if short_name else f"Khach {cid_hold} ({obs.confidence*100:.0f}%)"
+            label = f"{short_name} ({obs.confidence*100:.0f}%)" if short_name else f"Khach {cid_hold} ({obs.confidence*100:.0f}%)"
             color = (255, 200, 0)
             valid_people += 1
             customers_present.append({
@@ -502,7 +514,7 @@ def detect_shelf_hands(
 
         custom_name = labels_map.get(linked_cid) if linked_cid else None
         short_name = _ascii_label(custom_name) if custom_name else None
-        disp = f"{short_name} [{linked_cid}]" if (short_name and linked_cid) else (f"Khach {linked_cid}" if linked_cid else "Tay khach")
+        disp = short_name if short_name else (f"Khach {linked_cid}" if linked_cid else "Tay khach")
 
         fh = max(1, frame.shape[0])
         for k_idx in (9, 10):  # Left & right wrists
@@ -937,6 +949,7 @@ def camera_inference_loop():
                 state.customer_count = 0
                 state.customer_detected = False
                 state.customer_labels.clear()
+                state.pending_entry_bindings.clear()
                 state.reset_customers_requested = False
             print("[AI Vision] Reset customer IDs, face gallery, and interaction log.", flush=True)
 
@@ -1249,7 +1262,7 @@ def camera_inference_loop():
         cv2.putText(frame, "VUNG KE HANG (SHELF ROI)", (rx1 + 5, ry1 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 140, 0), 1)
         if current_dual_cam:
             active_names = [
-                f"{_ascii_label(c['display_name'])} [{c['customer_id']}]" if c.get("display_name") else f"Khach {c['customer_id']}"
+                _ascii_label(c['display_name']) if c.get("display_name") else f"Khach {c['customer_id']}"
                 for c in last_customers_present if c.get("customer_id")
             ]
             if active_names:
@@ -1490,6 +1503,33 @@ class RequestHandler(BaseHTTPRequestHandler):
                                 state.customer_labels.pop(cid_key, None)
                     if data.get('reset_customers'):
                         state.reset_customers_requested = True
+                    if isinstance(data.get('bind_customer_entry'), dict):
+                        entry_info = data['bind_customer_entry']
+                        ename = str(entry_info.get('name') or '').strip()
+                        euid = str(entry_info.get('user_id') or '').strip()
+                        if ename:
+                            already_cid = next((c for c, lbl in state.customer_labels.items() if lbl == ename), None)
+                            if not already_cid:
+                                unlabeled = [
+                                    c.get("customer_id") for c in state.customers_present
+                                    if c.get("customer_id") and c.get("customer_id") not in state.customer_labels
+                                ]
+                                if len(unlabeled) == 1:
+                                    state.customer_labels[unlabeled[0]] = ename
+                                else:
+                                    state.pending_entry_bindings = [
+                                        pb for pb in state.pending_entry_bindings if pb.get("name") != ename
+                                    ]
+                                    state.pending_entry_bindings.append({"user_id": euid, "name": ename, "ts": time.time()})
+                    if isinstance(data.get('unbind_customer_exit'), dict):
+                        exit_info = data['unbind_customer_exit']
+                        ex_name = str(exit_info.get('name') or '').strip()
+                        if ex_name:
+                            state.pending_entry_bindings = [
+                                pb for pb in state.pending_entry_bindings if pb.get("name") != ex_name
+                            ]
+                        for ex_cid in (exit_info.get('customer_ids') or []):
+                            state.customer_labels.pop(str(ex_cid), None)
                 self.send_json_response(200, {"success": True, "message": "Updated settings"})
             except Exception as e:
                 self.send_json_response(400, {"success": False, "error": str(e)})

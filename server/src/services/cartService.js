@@ -1,6 +1,6 @@
 import store from '../db/store.js';
 import { generateVietQR } from './qrService.js';
-import { resolveShopperFromCamera } from '../routes/aiRoutes.js';
+import { resolveShopperFromCamera, syncCustomerExitToCamera } from '../routes/aiRoutes.js';
 
 let ioInstance = null;
 let mqttPublishFn = null;
@@ -650,6 +650,7 @@ export async function processPaymentWebhook(paymentPayload) {
   const customer = store.data.users.find((u) => u._id === cart.user_id);
   if (customer) {
     customer.is_in_store = false;
+    syncCustomerExitToCamera(customer).catch(() => {});
   }
 
   // If this customer was the activeShopperId in activeGate, clear or reassign to another in-store customer
