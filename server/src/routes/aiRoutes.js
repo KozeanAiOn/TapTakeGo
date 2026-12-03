@@ -16,7 +16,8 @@ let customerLabels = {};
 let customerUserMap = {}; // Maps AI customer_id (e.g. 'C001') -> Store User._id
 let pendingCameraEntries = []; // Queue of RFID-entered customers waiting to appear on Camera AI
 let aiConfig = {
-  port: 5001,
+  host: process.env.AI_SERVICE_HOST || '127.0.0.1',
+  port: Number(process.env.AI_SERVICE_PORT) || 5001,
   source: 1, // Shelf / Product camera (Camo)
   dual_cam: false,
   person_source: 0, // Dedicated Customer Re-ID camera (Laptop / Overview)
@@ -32,10 +33,10 @@ const fallbackPython = 'C:\\yolo_shelf\\.venv\\Scripts\\python.exe';
 const PYTHON_PATH = process.env.PYTHON_PATH || (fs.existsSync(localVenvPython) ? localVenvPython : (fs.existsSync(fallbackPython) ? fallbackPython : 'python'));
 const SCRIPT_PATH = path.join(__dirname, '../../scripts/camera_ai_service.py');
 
-// Helper to query python service via HTTP
-function fetchPythonStatus(port) {
+// Helper to query python service via HTTP (supports both localhost and remote GPU laptop via Tailscale)
+function fetchPythonStatus(port, host = aiConfig.host) {
   return new Promise((resolve) => {
-    const req = http.get(`http://127.0.0.1:${port}/api/status`, { timeout: 1500 }, (res) => {
+    const req = http.get(`http://${host}:${port}/api/status`, { timeout: 1500 }, (res) => {
       let data = '';
       res.on('data', (chunk) => (data += chunk));
       res.on('end', () => {
@@ -318,6 +319,32 @@ router.get('/status', async (req, res) => {
   });
 });
 
+// 1b. CONFIGURE REMOTE CAMERA AI HOST (e.g. Raspberry Pi points to GPU Laptop over Tailscale)
+router.post('/remote-host', async (req, res) => {
+  const { host, port } = req.body || {};
+  let cleanHost = String(host || '').trim();
+  if (!cleanHost || cleanHost === 'auto') {
+    const fwd = req.headers['x-forwarded-for'];
+    cleanHost = (Array.isArray(fwd) ? fwd[0] : String(fwd || req.socket?.remoteAddress || '127.0.0.1'))
+      .split(',')[0]
+      .trim()
+      .replace(/^::ffff:/, '');
+  }
+  if (cleanHost === '::1') cleanHost = '127.0.0.1';
+  aiConfig.host = cleanHost || '127.0.0.1';
+  if (port !== undefined && !Number.isNaN(Number(port))) {
+    aiConfig.port = Number(port);
+  }
+  const liveStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
+  console.log(`[AI Vision] Configured AI service target -> http://${aiConfig.host}:${aiConfig.port} (online=${Boolean(liveStats)})`);
+  res.json({
+    success: true,
+    host: aiConfig.host,
+    port: aiConfig.port,
+    running: Boolean(liveStats)
+  });
+});
+
 // 2. START CAMERA AI
 router.post('/start', async (req, res) => {
   const { source, mode, conf, dual_cam, person_source } = req.body || {};
@@ -327,15 +354,31 @@ router.post('/start', async (req, res) => {
   if (dual_cam !== undefined) aiConfig.dual_cam = Boolean(dual_cam);
   if (person_source !== undefined) aiConfig.person_source = person_source;
 
-  // Check if already responding
-  const existingStats = await fetchPythonStatus(aiConfig.port);
+  // Check if already responding (locally or on configured remote GPU laptop)
+  const existingStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
   if (existingStats) {
+    forwardControl({
+      source: aiConfig.source,
+      model_mode: aiConfig.mode,
+      conf: aiConfig.conf,
+      dual_cam: aiConfig.dual_cam,
+      person_source: aiConfig.person_source
+    }).catch(() => {});
     return res.json({
       success: true,
       message: 'Camera AI đã đang hoạt động',
       streamUrl: '/api/ai/video_feed',
       personStreamUrl: '/api/ai/video_feed_person',
       stats: existingStats
+    });
+  }
+
+  // If this server is running on Linux (e.g. Raspberry Pi) without local AI venv, guide user to start AI on Laptop
+  const hasLocalAi = fs.existsSync(localVenvPython) || fs.existsSync(fallbackPython) || Boolean(process.env.PYTHON_PATH);
+  if (aiConfig.host !== '127.0.0.1' || !hasLocalAi) {
+    return res.status(400).json({
+      success: false,
+      error: `Chưa kết nối được Camera AI tại ${aiConfig.host}:${aiConfig.port}. Hãy mở CHAY_HE_THONG.bat trên máy tính GPU (mục 1) để chạy Camera AI!`
     });
   }
 
@@ -437,7 +480,7 @@ function forwardControl(payloadObj) {
     const payload = JSON.stringify(payloadObj);
     const forwardReq = http.request(
       {
-        hostname: '127.0.0.1',
+        hostname: aiConfig.host,
         port: aiConfig.port,
         path: '/api/control',
         method: 'POST',
@@ -539,7 +582,7 @@ router.post('/reset-customers', async (req, res) => {
 function proxyAiGet(req, res, targetPath, errLabel) {
   const proxyReq = http.request(
     {
-      hostname: '127.0.0.1',
+      hostname: aiConfig.host,
       port: aiConfig.port,
       path: targetPath,
       method: 'GET'
