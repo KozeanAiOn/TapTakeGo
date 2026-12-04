@@ -83,6 +83,7 @@ export default function AdminPortal() {
 
   // Real-time Loadcell Telemetry & Browser Web Serial (USB ESP32) State
   const [sensorReadings, setSensorReadings] = useState({});
+  const [offlineAlerts, setOfflineAlerts] = useState([]);
   const [usbTargetSlotId, setUsbTargetSlotId] = useState('KH1_1');
   const [usbConnected, setUsbConnected] = useState(false);
   const [usbConnecting, setUsbConnecting] = useState(false);
@@ -235,6 +236,21 @@ export default function AdminPortal() {
       }
     };
 
+    const onSensorHealthAlert = (payload) => {
+      if (!payload?.key) return;
+      setOfflineAlerts((prev) => {
+        const filtered = prev.filter((item) => item.key !== payload.key);
+        if (payload.status === 'OFFLINE') {
+          return [...filtered, payload];
+        }
+        return filtered;
+      });
+      if (payload.message) {
+        setStatusMsg(payload.message);
+      }
+      fetchShelves();
+    };
+
     socket.on('shelf_updated', onShelfUpdated);
     socket.on('sensor_reading', onSensorReading);
     socket.on('payment_success', onPaymentSuccess);
@@ -242,6 +258,7 @@ export default function AdminPortal() {
     socket.on('users_status_updated', onUsersUpdated);
     socket.on('gate_scan_event', onGateScan);
     socket.on('scale_camera_unmatched', onScaleCameraUnmatched);
+    socket.on('sensor_health_alert', onSensorHealthAlert);
 
     return () => {
       socket.off('shelf_updated', onShelfUpdated);
@@ -251,6 +268,7 @@ export default function AdminPortal() {
       socket.off('users_status_updated', onUsersUpdated);
       socket.off('gate_scan_event', onGateScan);
       socket.off('scale_camera_unmatched', onScaleCameraUnmatched);
+      socket.off('sensor_health_alert', onSensorHealthAlert);
       usbKeepReadingRef.current = false;
       if (usbReaderRef.current) {
         usbReaderRef.current.cancel().catch(() => {});
@@ -303,9 +321,21 @@ export default function AdminPortal() {
       fetchActiveShoppers(),
       fetchCustomers(),
       fetchGateState(),
-      fetchAiStatus()
+      fetchAiStatus(),
+      fetchSystemHealth()
     ]);
     setLoading(false);
+  };
+
+  const fetchSystemHealth = async () => {
+    try {
+      const res = await apiFetch('/shelves/health');
+      if (res && Array.isArray(res.offlineDevices)) {
+        setOfflineAlerts(res.offlineDevices);
+      }
+    } catch (e) {
+      console.warn('Error fetching system health:', e);
+    }
   };
 
   const fetchGateState = async () => {
@@ -1333,6 +1363,25 @@ export default function AdminPortal() {
           <span>Làm mới</span>
         </button>
       </div>
+
+      {/* Sensor / Camera Offline Health Alert Banner (IT-19) */}
+      {offlineAlerts.length > 0 && (
+        <div className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-rose-800 shadow-sm">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <span className="font-bold">Cảnh báo mất kết nối thiết bị ({offlineAlerts.length}): </span>
+              {offlineAlerts.map((a, idx) => (
+                <span key={a.key || idx} className="inline-block mr-2">
+                  <strong className="font-mono">{a.source === 'camera' ? 'CAMERA AI' : (a.slot_id || 'LOADCELL')}</strong>
+                  {a.reason ? ` — ${a.reason}` : ''}
+                </span>
+              ))}
+              <span className="text-rose-700">· Giỏ hàng đã xác nhận được bảo toàn, tạm chặn giao dịch ảo.</span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 8-Tab Admin Navigation Bar */}
       <div className="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-sm">

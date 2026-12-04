@@ -122,9 +122,23 @@ io.on('connection', (socket) => {
   // Fast WebSocket path for real-time scale telemetry (low latency vs HTTP POST)
   socket.on('sensor_reading', async (data, ack) => {
     try {
-      const { slot_id, weight, grams, weight_grams, pcs, stable, user_id, auto_cart } = data || {};
+      const {
+        slot_id,
+        weight,
+        grams,
+        weight_grams,
+        pcs,
+        stable,
+        user_id,
+        auto_cart,
+        event_id,
+        eventId,
+        offline,
+        resync,
+        reason
+      } = data || {};
       const resolvedWeight = weight !== undefined ? weight : (grams !== undefined ? grams : weight_grams);
-      if (resolvedWeight === undefined) {
+      if (offline !== true && resolvedWeight === undefined) {
         if (typeof ack === 'function') ack({ success: false, message: 'Missing weight' });
         return;
       }
@@ -134,7 +148,11 @@ io.on('connection', (socket) => {
         pcs,
         stable,
         userId: user_id || null,
-        autoCart: auto_cart !== false
+        autoCart: auto_cart !== false,
+        eventId: eventId ?? event_id ?? null,
+        offline: Boolean(offline),
+        resync: Boolean(resync),
+        reason: reason || ''
       });
       if (typeof ack === 'function') ack(result);
     } catch (err) {
@@ -175,6 +193,10 @@ async function bootstrap() {
   });
 }
 
-bootstrap().catch((err) => {
-  console.error('Fatal bootstrap error:', err);
-});
+export { app, server, io, bootstrap };
+
+if (process.env.NO_AUTO_START !== '1') {
+  bootstrap().catch((err) => {
+    console.error('Fatal bootstrap error:', err);
+  });
+}

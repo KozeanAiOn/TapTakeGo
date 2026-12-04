@@ -6,6 +6,8 @@ import {
   handleCustomerAtGate, 
   processPaymentWebhook, 
   getUserActiveCart,
+  clearProcessedEvents,
+  resetDeviceHealth,
   emitRealtime 
 } from '../services/cartService.js';
 
@@ -20,12 +22,14 @@ router.post('/rfid-tap', async (req, res) => {
 
 // Simulate shelf weight variation (customer taking or returning items)
 router.post('/weight-change', async (req, res) => {
-  const { slot_id, weight_change, user_id } = req.body;
+  const { slot_id, weight_change, user_id, event_id, eventId } = req.body;
   if (!slot_id || weight_change === undefined) {
     return res.status(400).json({ success: false, message: 'Thiếu slot_id hoặc weight_change' });
   }
 
-  const result = await handleWeightChange(slot_id, Number(weight_change), user_id);
+  const result = await handleWeightChange(slot_id, Number(weight_change), user_id, {
+    eventId: eventId ?? event_id ?? null
+  });
   res.json(result);
 });
 
@@ -100,6 +104,9 @@ router.post('/reset-demo', (req, res) => {
     slot.status = 'Active';
     slot.last_updated = new Date().toISOString();
   });
+
+  clearProcessedEvents();
+  resetDeviceHealth();
 
   store.saveData();
   emitRealtime('cart_updated', null);

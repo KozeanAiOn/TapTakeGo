@@ -6,11 +6,14 @@ import mongoose from 'mongoose';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.join(__dirname, '../../data');
-const DATA_FILE = path.join(DATA_DIR, 'store.json');
+const DATA_FILE = process.env.STORE_FILE
+  ? path.resolve(process.env.STORE_FILE)
+  : path.join(DATA_DIR, 'store.json');
 
 // Ensure data directory exists
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const TARGET_DATA_DIR = path.dirname(DATA_FILE);
+if (!fs.existsSync(TARGET_DATA_DIR)) {
+  fs.mkdirSync(TARGET_DATA_DIR, { recursive: true });
 }
 
 // Initial sample data
@@ -133,6 +136,7 @@ const initialData = {
   virtualCarts: [],
   orders: [],
   complaints: [],
+  invoiceSequence: 0,
   settings: {
     bank_id: 'MB', // MBBank
     bank_account: '090123456789',
@@ -164,6 +168,9 @@ class Store {
         // Ensure admin user exists
         if (!parsed.users) parsed.users = [];
         if (!parsed.complaints) parsed.complaints = [];
+        if (typeof parsed.invoiceSequence !== 'number' || !Number.isFinite(parsed.invoiceSequence)) {
+          parsed.invoiceSequence = 0;
+        }
         const hasAdmin = parsed.users.some((u) => u.username === 'quanly1' || u.phone_number === 'quanly1');
         if (!hasAdmin) {
           parsed.users.unshift({

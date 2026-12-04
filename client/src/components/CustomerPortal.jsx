@@ -93,11 +93,16 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
       if (updatedCart && updatedCart.user_id === currentUser?._id) {
         setActiveCart(updatedCart);
         setIsInStore(true);
-        if (updatedCart.vietQR) {
+        if (updatedCart.vietQR && updatedCart.total_amount > 0) {
           setQrInfo(updatedCart.vietQR);
+        } else {
+          setQrInfo(null);
+          setShowCheckoutModal(false);
         }
       } else if (!updatedCart) {
         setActiveCart(null);
+        setQrInfo(null);
+        setShowCheckoutModal(false);
         setIsInStore(false);
       }
     };
@@ -185,8 +190,10 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
         setActiveCart(res.data.current_cart);
         setOrders(res.data.orders || []);
         setComplaints(res.data.complaints || []);
-        if (res.data.current_cart?.vietQR) {
+        if (res.data.current_cart?.vietQR && res.data.current_cart?.total_amount > 0) {
           setQrInfo(res.data.current_cart.vietQR);
+        } else {
+          setQrInfo(null);
         }
       }
     } catch (err) {

@@ -5,6 +5,128 @@ import { resolveShopperFromCamera, syncCustomerExitToCamera } from '../routes/ai
 let ioInstance = null;
 let mqttPublishFn = null;
 const latestSensorReadings = new Map();
+const processedEventIds = new Map();
+const MAX_PROCESSED_EVENTS = 5000;
+const deviceHealthMap = new Map();
+
+/**
+ * Generate a 100% unique, monotonically sequenced invoice/order code
+ * Format: TTG + YYYYMMDD + 4-digit sequence (e.g. TTG202612050001)
+ */
+export function generateUniqueOrderCode(dateObj = new Date()) {
+  const existingCodes = new Set();
+  for (const c of store.data.virtualCarts || []) {
+    if (c?.order_code) existingCodes.add(String(c.order_code).toUpperCase());
+  }
+  for (const o of store.data.orders || []) {
+    if (o?.order_code) existingCodes.add(String(o.order_code).toUpperCase());
+  }
+
+  const yyyy = dateObj.getFullYear();
+  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const dd = String(dateObj.getDate()).padStart(2, '0');
+  const datePart = `${yyyy}${mm}${dd}`;
+
+  if (typeof store.data.invoiceSequence !== 'number' || !Number.isFinite(store.data.invoiceSequence)) {
+    store.data.invoiceSequence = 0;
+  }
+
+  let candidate = '';
+  do {
+    store.data.invoiceSequence += 1;
+    const seqPart = String(store.data.invoiceSequence).padStart(4, '0');
+    candidate = `TTG${datePart}${seqPart}`;
+  } while (existingCodes.has(candidate));
+
+  return candidate;
+}
+
+function normalizeEventId(eventId) {
+  if (eventId === null || eventId === undefined) return null;
+  const s = String(eventId).trim();
+  return s.length > 0 ? s : null;
+}
+
+function recordProcessedEvent(eventId, meta = {}) {
+  const clean = normalizeEventId(eventId);
+  if (!clean) return;
+  processedEventIds.set(clean, { processed_at: new Date().toISOString(), ...meta });
+  if (processedEventIds.size > MAX_PROCESSED_EVENTS) {
+    const oldestKey = processedEventIds.keys().next().value;
+    processedEventIds.delete(oldestKey);
+  }
+}
+
+export function clearProcessedEvents() {
+  processedEventIds.clear();
+}
+
+export function reportDeviceHealth({ source = 'loadcell', slotId = null, status = 'OFFLINE', reason = '' } = {}) {
+  const cleanSource = String(source || 'loadcell').toLowerCase();
+  const cleanSlotId = slotId ? String(slotId).trim().toUpperCase() : null;
+  const cleanStatus = String(status || 'OFFLINE').toUpperCase() === 'ONLINE' ? 'ONLINE' : 'OFFLINE';
+  const key = `${cleanSource}:${cleanSlotId || 'GLOBAL'}`;
+  const prev = deviceHealthMap.get(key);
+  const now = new Date().toISOString();
+
+  const record = {
+    key,
+    source: cleanSource,
+    slot_id: cleanSlotId,
+    status: cleanStatus,
+    reason: reason || (cleanStatus === 'OFFLINE' ? 'Mất kết nối thiết bị cảm biến' : 'Thiết bị đã kết nối lại'),
+    updated_at: now,
+    last_online_at: cleanStatus === 'ONLINE' ? now : (prev?.last_online_at || null)
+  };
+  deviceHealthMap.set(key, record);
+
+  if (cleanSource === 'loadcell' && cleanSlotId) {
+    const slot = store.data.shelfSlots.find((s) => s.slot_id === cleanSlotId);
+    if (slot) {
+      slot.sensor_offline = cleanStatus === 'OFFLINE';
+      slot.sensor_health_reason = record.reason;
+      slot.last_updated = now;
+      store.saveDataDebounced(300);
+    }
+  }
+
+  const recovered = prev?.status === 'OFFLINE' && cleanStatus === 'ONLINE';
+  const alertPayload = {
+    ...record,
+    recovered,
+    message:
+      cleanStatus === 'OFFLINE'
+        ? cleanSource === 'camera'
+          ? `Cảnh báo: Camera AI mất kết nối (${record.reason}). Giỏ hàng hiện tại được bảo toàn.`
+          : `Cảnh báo: Cảm biến cân ${cleanSlotId || ''} mất kết nối (${record.reason}). Đã khóa phát sinh giao dịch ảo.`
+        : cleanSource === 'camera'
+          ? 'Camera AI đã kết nối lại bình thường.'
+          : `Cảm biến cân ${cleanSlotId || ''} đã khôi phục kết nối bình thường.`
+  };
+
+  emitRealtime('sensor_health_alert', alertPayload);
+  return alertPayload;
+}
+
+export function getSystemHealth() {
+  const devices = Array.from(deviceHealthMap.values());
+  const offlineDevices = devices.filter((d) => d.status === 'OFFLINE');
+  return {
+    healthy: offlineDevices.length === 0,
+    offlineCount: offlineDevices.length,
+    offlineDevices,
+    devices,
+    updated_at: new Date().toISOString()
+  };
+}
+
+export function resetDeviceHealth() {
+  deviceHealthMap.clear();
+  for (const slot of store.data.shelfSlots || []) {
+    slot.sensor_offline = false;
+    delete slot.sensor_health_reason;
+  }
+}
 
 export function getLatestSensorReadings() {
   const result = {};
@@ -100,7 +222,7 @@ export async function handleCustomerEntry(rfidCardId) {
   if (!cart) {
     cart = {
       _id: 'cart_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
-      order_code: 'TTG' + Math.floor(1000 + Math.random() * 9000),
+      order_code: generateUniqueOrderCode(),
       user_id: user._id,
       customer_name: user.name,
       phone_number: user.phone_number,
@@ -121,9 +243,9 @@ export async function handleCustomerEntry(rfidCardId) {
     cart.updated_at = new Date().toISOString();
   }
 
-  // Pre-compute VietQR for cart so it is immediately available
+  // Pre-compute VietQR only when cart has a payable amount (> 0)
   const settings = store.data.settings;
-  if (settings) {
+  if (settings && cart.total_amount > 0) {
     try {
       cart.vietQR = await generateVietQR({
         bankId: settings.bank_id,
@@ -135,6 +257,8 @@ export async function handleCustomerEntry(rfidCardId) {
     } catch (e) {
       console.warn('QR pre-generation notice:', e.message);
     }
+  } else {
+    cart.vietQR = null;
   }
 
   store.data.activeGate.entryGateOpen = true;
@@ -272,7 +396,7 @@ async function applyCartItemDelta({
   if (!cart && deltaUnits > 0) {
     cart = {
       _id: 'cart_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
-      order_code: 'TTG' + Math.floor(1000 + Math.random() * 9000),
+      order_code: generateUniqueOrderCode(),
       user_id: targetUser._id,
       customer_name: targetUser.name,
       phone_number: targetUser.phone_number,
@@ -323,7 +447,7 @@ async function applyCartItemDelta({
   cart.updated_at = new Date().toISOString();
 
   const settings = store.data.settings;
-  if (settings) {
+  if (settings && cart.total_amount > 0) {
     try {
       cart.vietQR = await generateVietQR({
         bankId: settings.bank_id,
@@ -335,6 +459,12 @@ async function applyCartItemDelta({
     } catch (e) {
       console.warn('QR update notice:', e.message);
     }
+  } else {
+    // Empty cart: remove any active payable QR request
+    cart.vietQR = null;
+    if (cart.status === 'Checkout_Pending') {
+      cart.status = 'Shopping';
+    }
   }
 
   return { updated: true, user: targetUser, cart };
@@ -345,11 +475,47 @@ async function applyCartItemDelta({
  * weightChange: negative (took item), positive (returned item)
  * targetUserId: optional ID of the customer taking/returning the item
  */
-export async function handleWeightChange(slotId, weightChange, targetUserId = null) {
+export async function handleWeightChange(slotId, weightChange, targetUserId = null, options = {}) {
+  const rawEventId = typeof options === 'string' ? options : (options?.eventId ?? options?.event_id ?? null);
+  const cleanEventId = normalizeEventId(rawEventId);
+  if (cleanEventId && processedEventIds.has(cleanEventId)) {
+    return {
+      success: true,
+      deduplicated: true,
+      cartUpdated: false,
+      deltaUnits: 0,
+      action: 'DUPLICATE_IGNORED',
+      event_id: cleanEventId,
+      note: 'Duplicate event_id ignored idempotently'
+    };
+  }
+
   const slot = store.data.shelfSlots.find((s) => s.slot_id === slotId);
   if (!slot) {
     console.warn(`[Weight] Slot ${slotId} not recognized.`);
     return { success: false, reason: 'Slot not found' };
+  }
+
+  if (slot.sensor_offline) {
+    return {
+      success: true,
+      offline: true,
+      cartUpdated: false,
+      deltaUnits: 0,
+      action: 'SENSOR_OFFLINE_HELD',
+      note: `Slot ${slotId} is currently offline; transaction blocked until restored`
+    };
+  }
+
+  if (deviceHealthMap.get('camera:GLOBAL')?.status === 'OFFLINE') {
+    return {
+      success: true,
+      offline: true,
+      cartUpdated: false,
+      deltaUnits: 0,
+      action: 'CAMERA_OFFLINE_HELD',
+      note: 'Camera AI is currently offline; cart preserved and new transactions held until restored'
+    };
   }
 
   const product = store.data.products.find((p) => p._id === slot.product_id);
@@ -363,7 +529,7 @@ export async function handleWeightChange(slotId, weightChange, targetUserId = nu
 
   if (deltaUnits === 0) {
     console.log(`[Weight] Biến thiên ${weightChange}g quá nhỏ (dưới ngưỡng 20g hoặc nhiễu) so với đơn vị ${unitWeight}g -> Bỏ qua.`);
-    return { success: true, action: 'NO_OP', note: 'Weight change within noise margin' };
+    return { success: true, cartUpdated: false, deltaUnits: 0, action: 'NOISE_IGNORED', note: 'Weight change within noise margin or outside tolerance' };
   }
 
   slot.current_total_weight = Math.max(0, (slot.current_total_weight || 0) + weightChange);
@@ -383,6 +549,10 @@ export async function handleWeightChange(slotId, weightChange, targetUserId = nu
     return { success: false, reason: cartResult.reason };
   }
 
+  if (cleanEventId) {
+    recordProcessedEvent(cleanEventId, { slot_id: slot.slot_id, deltaUnits });
+  }
+
   store.saveData();
 
   // Real-time broadcast
@@ -392,8 +562,11 @@ export async function handleWeightChange(slotId, weightChange, targetUserId = nu
 
   return {
     success: true,
+    deduplicated: false,
+    event_id: cleanEventId,
     action: deltaUnits > 0 ? 'ITEM_TAKEN' : 'ITEM_RETURNED',
     deltaUnits,
+    cartUpdated: Boolean(cartResult.updated),
     product,
     cart: cartResult.cart,
     user: cartResult.user
@@ -402,7 +575,7 @@ export async function handleWeightChange(slotId, weightChange, targetUserId = nu
 
 /**
  * Handle absolute real-time weight reading from physical Loadcell + HX711 + ESP32
- * Payload example: { slotId: "KH1_1", weight: 48.2, pcs: 1, stable: true }
+ * Payload example: { slotId: "KH1_1", weight: 48.2, pcs: 1, stable: true, eventId?: "evt_1", offline?: false }
  */
 export async function handleAbsoluteWeightReading({
   slotId,
@@ -410,11 +583,55 @@ export async function handleAbsoluteWeightReading({
   pcs = null,
   stable = true,
   userId = null,
-  autoCart = true
+  autoCart = true,
+  eventId = null,
+  event_id = null,
+  offline = false,
+  resync = false,
+  reason = ''
 }) {
   const cleanSlotId = String(slotId || '').trim().toUpperCase();
   if (!cleanSlotId) {
     return { success: false, message: 'Thiếu mã cân slot_id (VD: KH1_1)' };
+  }
+
+  const cleanEventId = normalizeEventId(eventId ?? event_id);
+  if (cleanEventId && processedEventIds.has(cleanEventId)) {
+    return {
+      success: true,
+      deduplicated: true,
+      cartUpdated: false,
+      deltaUnits: 0,
+      action: 'DUPLICATE_IGNORED',
+      event_id: cleanEventId,
+      slot_id: cleanSlotId,
+      message: `Sự kiện trùng lặp ${cleanEventId} đã được bỏ qua`
+    };
+  }
+
+  // Handle explicit sensor outage / disconnect without inventing phantom weight drop
+  if (offline === true) {
+    const alert = reportDeviceHealth({
+      source: 'loadcell',
+      slotId: cleanSlotId,
+      status: 'OFFLINE',
+      reason: reason || 'Mất tín hiệu từ cân Loadcell/HX711'
+    });
+    const slot = store.data.shelfSlots.find((s) => s.slot_id === cleanSlotId) || null;
+    if (slot) {
+      const product = store.data.products.find((p) => p._id === slot.product_id) || null;
+      emitRealtime('shelf_updated', { type: 'sensor_offline', slot, product });
+    }
+    return {
+      success: true,
+      offline: true,
+      configured: Boolean(slot),
+      slot_id: cleanSlotId,
+      cartUpdated: false,
+      deltaUnits: 0,
+      action: 'SENSOR_OFFLINE_HELD',
+      alert
+    };
   }
 
   const numericWeight = Number(weight);
@@ -427,12 +644,35 @@ export async function handleAbsoluteWeightReading({
   const parsedPcs = pcs !== null && pcs !== undefined && !Number.isNaN(Number(pcs)) ? Number(pcs) : null;
   const now = new Date().toISOString();
 
+  // If this slot was previously offline, mark it recovered now
+  const healthKey = `loadcell:${cleanSlotId}`;
+  const wasOffline = deviceHealthMap.get(healthKey)?.status === 'OFFLINE';
+  if (wasOffline) {
+    reportDeviceHealth({
+      source: 'loadcell',
+      slotId: cleanSlotId,
+      status: 'ONLINE',
+      reason: 'Đã nhận lại tín hiệu ổn định từ cân'
+    });
+  } else if (!deviceHealthMap.has(healthKey)) {
+    deviceHealthMap.set(healthKey, {
+      key: healthKey,
+      source: 'loadcell',
+      slot_id: cleanSlotId,
+      status: 'ONLINE',
+      reason: 'Hoạt động bình thường',
+      updated_at: now,
+      last_online_at: now
+    });
+  }
+
   const prevReading = latestSensorReadings.get(cleanSlotId);
   const telemetry = {
     slot_id: cleanSlotId,
     weight: measuredWeight,
     pcs: parsedPcs,
     stable: isStable,
+    offline: false,
     updated_at: now
   };
   latestSensorReadings.set(cleanSlotId, telemetry);
@@ -472,6 +712,7 @@ export async function handleAbsoluteWeightReading({
   slot.current_total_weight = measuredWeight;
   slot.scale_stable = isStable;
   slot.scale_pcs = parsedPcs;
+  slot.sensor_offline = false;
   slot.last_sensor_at = now;
   slot.status = measuredWeight < unitWeight * 2 ? 'Needs Restock' : 'Active';
 
@@ -482,7 +723,24 @@ export async function handleAbsoluteWeightReading({
   let cartResult = { updated: false };
   let deltaUnits = 0;
 
-  if (isStable) {
+  // On explicit baseline resync (or first reading right after outage recovery if resync requested), re-baseline without phantom billing
+  if (deviceHealthMap.get('camera:GLOBAL')?.status === 'OFFLINE') {
+    return {
+      success: true,
+      offline: true,
+      configured: true,
+      slot_id: cleanSlotId,
+      telemetry,
+      cartUpdated: false,
+      deltaUnits: 0,
+      action: 'CAMERA_OFFLINE_HELD',
+      reason: 'Camera AI đang mất kết nối; giỏ hàng hiện tại được bảo toàn cho đến khi khôi phục'
+    };
+  }
+
+  if (resync && isStable) {
+    slot.last_stable_weight = measuredWeight;
+  } else if (isStable) {
     const settledDiff = Math.round((measuredWeight - slot.last_stable_weight) * 10) / 10;
     deltaUnits = computeDeltaUnits(settledDiff, unitWeight);
 
@@ -497,12 +755,17 @@ export async function handleAbsoluteWeightReading({
           requireActiveShopper: true
         });
       }
+      if (cleanEventId) {
+        recordProcessedEvent(cleanEventId, { slot_id: cleanSlotId, deltaUnits });
+      }
     }
   }
 
   const shouldSave =
     Math.abs(measuredWeight - prevWeight) >= 0.5 ||
     cartResult.updated ||
+    wasOffline ||
+    resync ||
     (stableChanged && isStable);
 
   if (shouldSave) {
@@ -516,7 +779,7 @@ export async function handleAbsoluteWeightReading({
   const estimatedQuantity = unitWeight > 0 ? Math.round(measuredWeight / unitWeight) : 0;
   const enrichedSlot = { ...slot, product, estimated_quantity: estimatedQuantity };
 
-  if (weightChanged || stableChanged || cartResult.updated) {
+  if (weightChanged || stableChanged || cartResult.updated || wasOffline) {
     emitRealtime('shelf_updated', { type: 'sensor_weight', slot: enrichedSlot, product });
   }
 
@@ -527,11 +790,15 @@ export async function handleAbsoluteWeightReading({
 
   return {
     success: true,
+    deduplicated: false,
+    event_id: cleanEventId,
+    recovered: wasOffline,
     configured: true,
     slot: enrichedSlot,
     telemetry,
     deltaUnits: cartResult.updated ? deltaUnits : 0,
     cartUpdated: Boolean(cartResult.updated),
+    cart: cartResult.cart || null,
     reason: cartResult.reason || null
   };
 }
@@ -554,9 +821,18 @@ export async function handleCustomerAtGate(userId = null) {
     return { success: false, reason: 'Không có giỏ hàng nào đang mua sắm' };
   }
 
+  if (!Array.isArray(cart.items) || cart.items.length === 0 || cart.total_amount <= 0) {
+    cart.vietQR = null;
+    cart.status = 'Shopping';
+    cart.updated_at = new Date().toISOString();
+    store.saveData();
+    emitRealtime('cart_updated', cart);
+    return { success: false, reason: 'Giỏ hàng đang trống, không có khoản cần thanh toán', cart };
+  }
+
   cart.status = 'Checkout_Pending';
   if (!cart.order_code) {
-    cart.order_code = 'TTG' + Math.floor(1000 + Math.random() * 9000);
+    cart.order_code = generateUniqueOrderCode();
   }
 
   const settings = store.data.settings;
@@ -585,10 +861,10 @@ export async function processPaymentWebhook(paymentPayload) {
 
   console.log(`[Payment Webhook] Received payment: ${transferAmount} VND with content: "${content}"`);
 
-  // Extract order code (e.g. TTG1234)
+  // Extract order code (supports legacy TTG1234 and unique dated TTG202612050001)
   let detectedCode = order_code || null;
   if (!detectedCode && content) {
-    const match = content.match(/TTG\d{4}/i);
+    const match = content.match(/TTG\d{4,16}/i);
     if (match) detectedCode = match[0].toUpperCase();
   }
 
@@ -617,7 +893,7 @@ export async function processPaymentWebhook(paymentPayload) {
   // Create Completed Order record
   const newOrder = {
     _id: 'ord_' + Date.now().toString(36),
-    order_code: cart.order_code || ('TTG' + Math.floor(1000 + Math.random() * 9000)),
+    order_code: cart.order_code || generateUniqueOrderCode(),
     user_id: cart.user_id,
     customer_name: cart.customer_name,
     phone_number: cart.phone_number,

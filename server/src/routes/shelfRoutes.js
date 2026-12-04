@@ -3,18 +3,34 @@ import store from '../db/store.js';
 import {
   emitRealtime,
   handleAbsoluteWeightReading,
-  getLatestSensorReadings
+  getLatestSensorReadings,
+  reportDeviceHealth,
+  getSystemHealth
 } from '../services/cartService.js';
 
 const router = express.Router();
 
 // Receive real-time absolute weight reading from ESP32 + HX711 or USB Serial bridge
 async function handleSensorReadingRequest(req, res) {
-  const { slot_id, weight, grams, weight_grams, pcs, stable, user_id, auto_cart } = req.body || {};
+  const {
+    slot_id,
+    weight,
+    grams,
+    weight_grams,
+    pcs,
+    stable,
+    user_id,
+    auto_cart,
+    event_id,
+    eventId,
+    offline,
+    resync,
+    reason
+  } = req.body || {};
   const resolvedSlotId = slot_id || 'KH1_1';
   const resolvedWeight = weight !== undefined ? weight : (grams !== undefined ? grams : weight_grams);
 
-  if (resolvedWeight === undefined) {
+  if (offline !== true && resolvedWeight === undefined) {
     return res.status(400).json({
       success: false,
       message: 'Thiếu trường weight (gram) từ cảm biến Loadcell!'
@@ -27,7 +43,11 @@ async function handleSensorReadingRequest(req, res) {
     pcs,
     stable,
     userId: user_id || null,
-    autoCart: auto_cart !== false
+    autoCart: auto_cart !== false,
+    eventId: eventId ?? event_id ?? null,
+    offline: Boolean(offline),
+    resync: Boolean(resync),
+    reason: reason || ''
   });
 
   if (!result.success) {
@@ -39,6 +59,25 @@ async function handleSensorReadingRequest(req, res) {
 
 router.post('/sensor-reading', handleSensorReadingRequest);
 router.post('/weight', handleSensorReadingRequest);
+
+// System & sensor health status endpoint (for AdminPortal alerts & IT-19 verification)
+router.get('/health', (req, res) => {
+  res.json({
+    success: true,
+    ...getSystemHealth()
+  });
+});
+
+// Report sensor or camera offline/online health event
+router.post('/sensor-status', (req, res) => {
+  const { source = 'loadcell', slot_id = null, status = 'OFFLINE', reason = '' } = req.body || {};
+  const alert = reportDeviceHealth({ source, slotId: slot_id, status, reason });
+  res.json({
+    success: true,
+    alert,
+    health: getSystemHealth()
+  });
+});
 
 // List shelf slots with product details
 router.get('/', (req, res) => {
