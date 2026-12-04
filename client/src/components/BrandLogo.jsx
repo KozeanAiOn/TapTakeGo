@@ -1,74 +1,69 @@
 import React, { useId } from 'react';
 
 /**
- * Tap Take Go brand icon:
- * - Contactless arcs (TAP: RFID entry)
- * - Minimalist smart bag (TAKE: pick items from shelf)
- * - Dynamic forward arrow (GO: seamless walk-out checkout)
+ * Tap Take Go precision geometric mark:
+ * - Compact tote bag (TAKE: pick items from smart shelf)
+ * - Contactless RFID/NFC arcs (TAP: seamless entry)
+ * - Sculpted emerald forward arrow (GO: walk-out auto-checkout)
  */
 export default function BrandLogo({ className = 'w-10 h-10', title = 'Tap Take Go' }) {
   const uid = useId().replace(/:/g, '');
-  const bgId = `ttgBg_${uid}`;
-  const glowId = `ttgGlow_${uid}`;
   const bagId = `ttgBag_${uid}`;
   const goId = `ttgGo_${uid}`;
+  const tapId = `ttgTap_${uid}`;
 
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 100 100"
+      viewBox="0 0 512 512"
       fill="none"
       className={className}
       role="img"
       aria-label={title}
     >
       <defs>
-        <linearGradient id={bgId} x1="8" y1="6" x2="92" y2="96" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#1D4ED8" />
-          <stop offset="55%" stopColor="#4F46E5" />
-          <stop offset="100%" stopColor="#0284C7" />
+        <linearGradient id={bagId} x1="76" y1="168" x2="352" y2="432" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#3B82F6" />
+          <stop offset="100%" stopColor="#1D4ED8" />
         </linearGradient>
-        <radialGradient id={glowId} cx="82%" cy="18%" r="55%">
-          <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.45" />
-          <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={bagId} x1="22" y1="38" x2="68" y2="84" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFFFFF" />
-          <stop offset="100%" stopColor="#E0E7FF" />
+        <linearGradient id={goId} x1="202" y1="306" x2="438" y2="306" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#06B6D4" />
+          <stop offset="100%" stopColor="#10B981" />
         </linearGradient>
-        <linearGradient id={goId} x1="31" y1="61" x2="78" y2="61" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#2563EB" />
-          <stop offset="55%" stopColor="#06B6D4" />
-          <stop offset="100%" stopColor="#34D399" />
+        <linearGradient id={tapId} x1="320" y1="80" x2="442" y2="194" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#38BDF8" />
+          <stop offset="100%" stopColor="#10B981" />
         </linearGradient>
       </defs>
 
-      {/* Modern Squircle Container */}
-      <rect x="2" y="2" width="96" height="96" rx="24" fill={`url(#${bgId})`} />
-      <rect x="2" y="2" width="96" height="96" rx="24" fill={`url(#${glowId})`} />
-      <rect x="3" y="3" width="94" height="94" rx="23" stroke="#FFFFFF" strokeOpacity="0.22" strokeWidth="1.5" />
-
-      {/* TAP: Contactless RFID/NFC Waves */}
-      <path d="M 65 25 A 10 10 0 0 1 75 35" stroke="#67E8F9" strokeWidth="4.2" strokeLinecap="round" />
-      <path d="M 67 15.5 A 19 19 0 0 1 84.5 33" stroke="#34D399" strokeWidth="4.2" strokeLinecap="round" />
-
-      {/* TAKE: Smart Shopping Bag */}
+      {/* TAKE: Shopping tote handle */}
       <path
-        d="M 33 41 V 34 C 33 26.8 38.4 21.5 45 21.5 C 51.6 21.5 57 26.8 57 34 V 41"
-        stroke="#FFFFFF"
-        strokeWidth="5.2"
+        d="M 164 188 V 156 C 164 118 192 92 224 92 C 256 92 284 118 284 156 V 188"
+        stroke="#2563EB"
+        strokeWidth="30"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+
+      {/* TAP: Contactless RFID/NFC arcs */}
+      <path d="M 332 132 A 54 54 0 0 1 386 186" stroke="#38BDF8" strokeWidth="26" strokeLinecap="round" />
+      <path d="M 342 80 A 106 106 0 0 1 438 176" stroke={`url(#${tapId})`} strokeWidth="26" strokeLinecap="round" />
+
+      {/* TAKE: Open-right geometric tote body */}
       <path
-        d="M 24.5 41 H 65.5 C 68.5 41 70.6 43.7 70 46.7 L 66 74.5 C 65.3 79.1 61.4 82.5 56.8 82.5 H 33.2 C 28.6 82.5 24.7 79.1 24 74.5 L 20 46.7 C 19.4 43.7 21.5 41 24.5 41 Z"
+        d="M 110 184 H 316 C 330 184 340 195 338 209 L 335 228 C 333 239 324 248 312 248 H 214 C 183 248 158 273 158 304 C 158 335 183 360 214 360 H 308 C 320 360 329 369 327 381 L 324 396 C 320 417 302 432 280 432 H 148 C 122 432 100 412 97 386 L 78 214 C 76 197 91 184 110 184 Z"
         fill={`url(#${bagId})`}
       />
 
-      {/* GO: Seamless Forward Motion Arrow */}
-      <rect x="31" y="57.2" width="44" height="7.6" rx="3.8" fill={`url(#${goId})`} />
-      <path d="M 63 49.5 L 77.5 61 L 63 72.5" stroke="#34D399" strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M 63 49.5 L 77.5 61 L 63 72.5" stroke="#FFFFFF" strokeOpacity="0.28" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      {/* GO: Seamless emerald-cyan forward motion arrow */}
+      <rect x="200" y="286" width="194" height="36" rx="18" fill={`url(#${goId})`} />
+      <path
+        d="M 352 242 L 426 304 L 352 366"
+        stroke="#10B981"
+        strokeWidth="36"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

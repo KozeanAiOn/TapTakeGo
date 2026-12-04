@@ -1312,64 +1312,57 @@ export default function AdminPortal() {
   const lowStockShelves = shelves.filter((s) => s.status === 'Needs Restock');
 
   return (
-    <div className="space-y-6 pb-12">
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-        <div>
-          <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-            <span>Quản Trị Tap Take Go</span>
-            <span className="text-xs bg-blue-100 text-blue-700 font-bold px-2.5 py-1 rounded-full uppercase">Admin Portal</span>
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Quản lý kho hàng, ánh xạ cảm biến kệ Loadcell HX711, đơn hàng và tài khoản VietQR
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
+    <div className="space-y-5 pb-10">
+      {/* Compact Toolbar + Status Toast */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">Bảng điều khiển</h1>
           {statusMsg && (
-            <span className="text-xs font-bold text-emerald-700 bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-xl animate-fade-in flex items-center gap-1.5">
-              <CheckCircle className="w-4 h-4" /> {statusMsg}
+            <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full animate-fade-in inline-flex items-center gap-1.5">
+              <CheckCircle className="w-3.5 h-3.5" /> {statusMsg}
             </span>
           )}
-          <button
-            onClick={fetchAll}
-            className="p-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-700 transition"
-            title="Làm mới toàn bộ dữ liệu"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
         </div>
+
+        <button
+          onClick={fetchAll}
+          className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200/80 rounded-xl text-slate-600 hover:text-slate-900 text-xs font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
+          title="Làm mới dữ liệu"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>Làm mới</span>
+        </button>
       </div>
 
-      {/* Admin Nav Tabs */}
-      <div className="flex flex-wrap gap-2 bg-slate-200/70 p-1.5 rounded-2xl">
+      {/* 8-Tab Admin Navigation Bar */}
+      <div className="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-sm">
         <button
           onClick={() => setActiveTab('dashboard')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
-            activeTab === 'dashboard' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
+            activeTab === 'dashboard' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
           }`}
         >
-          <LayoutDashboard className="w-4 h-4" /> Dashboard
+          <LayoutDashboard className="w-3.5 h-3.5" /> Dashboard
         </button>
 
         <button
           onClick={() => setActiveTab('products')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
-            activeTab === 'products' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
+            activeTab === 'products' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
           }`}
         >
-          <Package className="w-4 h-4" /> Sản Phẩm ({products.length})
+          <Package className="w-3.5 h-3.5" /> Sản Phẩm ({products.length})
         </button>
 
         <button
           onClick={() => setActiveTab('shelves')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
-            activeTab === 'shelves' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
+            activeTab === 'shelves' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
           }`}
         >
-          <Layers className="w-4 h-4" /> Kệ Hàng & Cảm Biến ({shelves.length})
+          <Layers className="w-3.5 h-3.5" /> Kệ Hàng &amp; Cảm Biến ({shelves.length})
           {lowStockShelves.length > 0 && (
-            <span className="w-5 h-5 rounded-full bg-rose-500 text-white text-xs flex items-center justify-center font-bold">
+            <span className="min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {lowStockShelves.length}
             </span>
           )}
@@ -1377,22 +1370,22 @@ export default function AdminPortal() {
 
         <button
           onClick={() => setActiveTab('orders')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
-            activeTab === 'orders' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
+            activeTab === 'orders' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
           }`}
         >
-          <FileText className="w-4 h-4" /> Đơn Hàng ({orders.length})
+          <FileText className="w-3.5 h-3.5" /> Đơn Hàng ({orders.length})
         </button>
 
         <button
           onClick={() => setActiveTab('customers')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
-            activeTab === 'customers' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
+            activeTab === 'customers' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
           }`}
         >
-          <Users className="w-4 h-4" /> Khách Hàng ({customers.length})
+          <Users className="w-3.5 h-3.5" /> Khách Hàng ({customers.length})
           {customers.filter((c) => c.is_in_store).length > 0 && (
-            <span className="w-5 h-5 rounded-full bg-emerald-500 text-white text-xs flex items-center justify-center font-bold animate-pulse">
+            <span className="min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {customers.filter((c) => c.is_in_store).length}
             </span>
           )}
@@ -1400,16 +1393,16 @@ export default function AdminPortal() {
 
         <button
           onClick={() => setActiveTab('rfid_gate')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
             activeTab === 'rfid_gate'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'text-slate-700 hover:text-blue-600 bg-white/60'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50/70'
           }`}
         >
-          <Radio className="w-4 h-4 text-emerald-500 animate-pulse" />
-          <span>Cổng RFID & Quét Thẻ</span>
+          <Radio className={`w-3.5 h-3.5 ${activeTab === 'rfid_gate' ? 'text-white' : 'text-emerald-500'}`} />
+          <span>Cổng RFID &amp; Quét Thẻ</span>
           {gateData.counts?.inside > 0 && (
-            <span className="w-5 h-5 rounded-full bg-emerald-500 text-white text-xs flex items-center justify-center font-bold">
+            <span className="min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {gateData.counts.inside}
             </span>
           )}
@@ -1417,73 +1410,73 @@ export default function AdminPortal() {
 
         <button
           onClick={() => setActiveTab('camera_ai')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
             activeTab === 'camera_ai'
-              ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md'
-              : 'text-slate-700 hover:text-purple-600 bg-white/60'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-indigo-600 hover:bg-indigo-50/70'
           }`}
         >
-          <Camera className="w-4 h-4 text-purple-400" />
+          <Camera className={`w-3.5 h-3.5 ${activeTab === 'camera_ai' ? 'text-white' : 'text-indigo-500'}`} />
           <span>Camera AI Kệ Hàng</span>
           {aiState.running && (
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
           )}
         </button>
 
         <button
           onClick={() => setActiveTab('settings')}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-sm transition-all ${
-            activeTab === 'settings' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
+            activeTab === 'settings' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
           }`}
         >
-          <SettingsIcon className="w-4 h-4" /> Cài Đặt Ngân Hàng & VietQR
+          <SettingsIcon className="w-3.5 h-3.5" /> Cài Đặt Ngân Hàng &amp; VietQR
         </button>
       </div>
 
       {/* TAB 1: DASHBOARD */}
       {activeTab === 'dashboard' && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* 4 Stat Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center flex-shrink-0">
-                <DollarSign className="w-6 h-6" />
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                <DollarSign className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-semibold">Doanh Thu Hôm Nay</p>
-                <p className="text-xl font-black text-slate-900">{formatVND(todayRevenue)}</p>
+                <p className="text-xs text-slate-500 font-medium">Doanh thu hôm nay</p>
+                <p className="text-xl font-extrabold text-slate-900 tabular-nums">{formatVND(todayRevenue)}</p>
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center flex-shrink-0">
-                <FileText className="w-6 h-6" />
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                <FileText className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-semibold">Tổng Hóa Đơn</p>
-                <p className="text-xl font-black text-slate-900">{orders.length} đơn</p>
+                <p className="text-xs text-slate-500 font-medium">Hóa đơn</p>
+                <p className="text-xl font-extrabold text-slate-900 tabular-nums">{orders.length} đơn</p>
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-purple-100 text-purple-600 flex items-center justify-center flex-shrink-0">
-                <Users className="w-6 h-6" />
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                <Users className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-semibold">Khách Đang Mua Sắm</p>
-                <p className="text-xl font-black text-slate-900">{activeShopperCount} khách</p>
+                <p className="text-xs text-slate-500 font-medium">Đang mua sắm</p>
+                <p className="text-xl font-extrabold text-slate-900 tabular-nums">{activeShopperCount} khách</p>
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center flex-shrink-0 ${
-                lowStockShelves.length > 0 ? 'bg-rose-100 text-rose-600 animate-pulse' : 'bg-slate-100 text-slate-600'
+            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+              <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
+                lowStockShelves.length > 0 ? 'bg-rose-50 text-rose-600' : 'bg-slate-100 text-slate-500'
               }`}>
-                <AlertTriangle className="w-6 h-6" />
+                <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-semibold">Kệ Cần Bổ Sung (Restock)</p>
-                <p className={`text-xl font-black ${lowStockShelves.length > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                <p className="text-xs text-slate-500 font-medium">Kệ cần bổ sung</p>
+                <p className={`text-xl font-extrabold tabular-nums ${lowStockShelves.length > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
                   {lowStockShelves.length} kệ
                 </p>
               </div>
@@ -1491,13 +1484,13 @@ export default function AdminPortal() {
           </div>
 
           {/* Shelf Realtime Health Matrix */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-sm">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
-                <Layers className="w-5 h-5 text-blue-600" />
-                Tình Trạng Trọng Lượng & Hàng Tồn Trên Kệ Thời Gian Thực
-              </h3>
-              <span className="text-xs text-slate-500 font-mono">ESP32 + Loadcell HX711</span>
+              <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                <Layers className="w-4 h-4 text-blue-600" />
+                Trạng thái kệ hàng
+              </h2>
+              <span className="text-[11px] text-slate-400 font-mono">HX711</span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1826,23 +1819,17 @@ export default function AdminPortal() {
 
           {/* 2. HARDWARE SCALE TELEMETRY BAR (ESP32 USB SERIAL & WIFI) */}
           <div className="bg-white px-5 py-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 flex-wrap">
-              <div className={`w-2.5 h-2.5 rounded-full ${usbConnected ? 'bg-emerald-500 animate-ping' : 'bg-slate-300'}`} />
-              <div>
-                <div className="text-xs font-extrabold text-slate-900 flex items-center gap-2">
-                  <span>Kết Nối Trực Tiếp Cân Thực Tế (ESP32 + HX711)</span>
+              <div className="flex items-center gap-3 flex-wrap">
+                <div className={`w-2.5 h-2.5 rounded-full ${usbConnected ? 'bg-emerald-500 animate-ping' : 'bg-slate-300'}`} />
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
+                  <span>Cân USB (ESP32 + HX711)</span>
                   {usbConnected && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
-                      Đang đọc USB 115200 baud
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200">
+                      115200 baud
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500">
-                  Cắm ESP32 qua cáp USB (đóng Serial Monitor trước) hoặc nạp firmware WiFi gửi về{' '}
-                  <code className="px-1 py-0.5 bg-slate-100 rounded text-blue-700 font-mono">/api/shelves/sensor-reading</code>
-                </p>
               </div>
-            </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               <label className="text-[11px] font-bold text-slate-600">Đẩy vào ô:</label>
@@ -2188,8 +2175,8 @@ export default function AdminPortal() {
 
           {/* 4. EXPANDABLE SUMMARY TABLE OF ALL CONFIGURED SCALES */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-            <h3 className="font-bold text-slate-900 text-base mb-4 flex items-center gap-2">
-              <Grid className="w-5 h-5 text-blue-600" /> Bảng Tổng Hợp Chi Tiết Tất Cả Chiếc Cân ({shelves.length})
+            <h3 className="font-bold text-slate-900 text-sm mb-4 flex items-center gap-2">
+              <Grid className="w-4 h-4 text-blue-600" /> Danh sách cân ({shelves.length})
             </h3>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs text-slate-700">
@@ -2276,7 +2263,7 @@ export default function AdminPortal() {
       {activeTab === 'orders' && (
         <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-bold text-slate-900 text-base">Lịch Sử Đơn Hàng & Xử Lý Sự Cố ({orders.length})</h3>
+            <h3 className="font-bold text-slate-900 text-base">Đơn hàng ({orders.length})</h3>
             <button
               onClick={fetchOrders}
               className="text-xs text-blue-600 hover:underline flex items-center gap-1 font-bold"
@@ -2351,13 +2338,10 @@ export default function AdminPortal() {
       {/* TAB 5: SETTINGS */}
       {activeTab === 'settings' && (
         <div className="max-w-2xl bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-          <h3 className="font-bold text-slate-900 text-lg mb-2 flex items-center gap-2">
-            <SettingsIcon className="w-5 h-5 text-blue-600" />
-            Cấu Hình Ngân Hàng VietQR & Webhook SePay
+          <h3 className="font-bold text-slate-900 text-base mb-4 flex items-center gap-2">
+            <SettingsIcon className="w-4 h-4 text-blue-600" />
+            Ngân hàng VietQR &amp; SePay
           </h3>
-          <p className="text-xs text-slate-500 mb-6">
-            Thông tin bên dưới dùng để sinh mã QR chuyển khoản động trên màn hình Cửa ra và xác thực Webhook khi có tiền vào tài khoản.
-          </p>
 
           <form onSubmit={handleSaveSettings} className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2538,28 +2522,23 @@ export default function AdminPortal() {
       {activeTab === 'customers' && (
         <div className="space-y-6">
           {/* Top Header Card */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-xl font-black text-slate-900 flex items-center gap-2">
-                <Users className="w-6 h-6 text-blue-600" />
-                Danh Mục Tài Khoản, Mật Khẩu & Giám Sát Khách Hàng
-              </h3>
-              <p className="text-xs text-slate-500 mt-1">
-                Theo dõi tất cả tài khoản hệ thống (Tên đăng nhập, Mật khẩu, Thẻ RFID), trạng thái khách trong cửa hàng và lịch sử hóa đơn
-              </p>
-            </div>
+          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <Users className="w-5 h-5 text-blue-600" />
+              Khách hàng &amp; Tài khoản
+            </h3>
 
             <div className="flex flex-wrap items-center gap-2">
               <button
                 onClick={() => setShowAddAccountModal(true)}
-                className="px-3.5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-sm shadow-blue-500/20 active:scale-95"
+                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 shadow-sm active:scale-[0.99]"
               >
-                <UserPlus className="w-4 h-4" /> + Tạo Tài Khoản Mới
+                <UserPlus className="w-4 h-4" /> Tạo tài khoản
               </button>
 
-              <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                {customers.filter((c) => c.is_in_store).length} khách đang trong shop
+              <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1.5 tabular-nums">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                {customers.filter((c) => c.is_in_store).length} trong cửa hàng
               </span>
 
               <button
@@ -2844,21 +2823,16 @@ export default function AdminPortal() {
           {/* Top Control Bar */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
             <div>
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-blue-100 text-blue-600 flex items-center justify-center font-bold">
-                  <Radio className="w-5 h-5 animate-pulse" />
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                  <Radio className="w-4 h-4" />
                 </div>
-                <div>
-                  <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-                    <span>Cổng Kiểm Soát Ra / Vào RFID</span>
-                    <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full uppercase">
-                      Tự động VÀO / RA
-                    </span>
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Đọc thẻ RC522 qua USB Serial (Web Serial) hoặc MQTT. Quét lần 1: VÀO cửa hàng; Quét lần 2: RA & Kích hoạt Thanh toán Kiosk.
-                  </p>
-                </div>
+                <h2 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
+                  <span>Cổng RFID</span>
+                  <span className="text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold px-2 py-0.5 rounded-full">
+                    Vào / Ra tự động
+                  </span>
+                </h2>
               </div>
             </div>
 
@@ -3263,23 +3237,18 @@ export default function AdminPortal() {
         <div className="space-y-6">
           {/* Top Control Bar */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-purple-100 text-purple-600 flex items-center justify-center font-bold">
-                <Camera className="w-5 h-5" />
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                <Camera className="w-4 h-4" />
               </div>
-              <div>
-                <h2 className="text-xl font-black text-slate-900 tracking-tight flex items-center gap-2">
-                  <span>Camera AI Giám Sát Kệ Hàng (YOLO11 + YOLO Products)</span>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                    aiState.running ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
-                  }`}>
-                    {aiState.running ? '● Đang Hoạt Động' : '○ Tạm Dừng'}
-                  </span>
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Nhận diện 156 mã sản phẩm bán lẻ (products_best.pt), theo dõi khách hàng và nhận diện tương tác bốc/trả hàng thời gian thực.
-                </p>
-              </div>
+              <h2 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
+                <span>Camera AI</span>
+                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  aiState.running ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500'
+                }`}>
+                  {aiState.running ? 'Đang chạy' : 'Tạm dừng'}
+                </span>
+              </h2>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
@@ -4126,10 +4095,10 @@ export default function AdminPortal() {
                 </div>
                 <div>
                   <h3 className="font-extrabold text-base text-slate-900">
-                    Cấu Hình Cân Cho Ô {slotModalData.slot_number}
+                    Cấu hình ô {slotModalData.slot_number}
                   </h3>
-                  <p className="text-xs text-slate-500 font-medium">
-                    {slotModalData.shelf_name} • Định danh 1:1 Chiếc Cân & Sản Phẩm
+                  <p className="text-xs text-slate-500">
+                    {slotModalData.shelf_name}
                   </p>
                 </div>
               </div>

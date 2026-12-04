@@ -12,22 +12,18 @@ import CustomerPortal from './components/CustomerPortal';
 import ExitCheckoutKiosk from './components/ExitCheckoutKiosk';
 import AdminPortal from './components/AdminPortal';
 import BrandLogo from './components/BrandLogo';
-import { 
-  Smartphone, 
-  Tv, 
-  Settings, 
-  Cpu, 
-  ShoppingBag, 
-  Radio, 
-  ShieldCheck, 
-  Activity,
+import {
+  Smartphone,
+  Tv,
+  Settings,
   User,
   Shield,
   LogOut,
   Lock,
   Phone,
-  CreditCard,
-  CheckCircle2
+  CheckCircle2,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 
 export default function App() {
@@ -74,14 +70,16 @@ export default function App() {
 
   const [isConnected, setIsConnected] = useState(socket.connected);
 
-  // Auth form states for landing screen
-  const [authTab, setAuthTab] = useState('login'); // 'login' or 'register'
+  // Auth form states
+  const [authTab, setAuthTab] = useState('login');
   const [loginId, setLoginId] = useState('');
   const [loginPass, setLoginPass] = useState('');
+  const [showLoginPass, setShowLoginPass] = useState(false);
 
   const [regName, setRegName] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPass, setRegPass] = useState('');
+  const [showRegPass, setShowRegPass] = useState(false);
 
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -111,7 +109,7 @@ export default function App() {
         body: JSON.stringify({ username: loginId, password: loginPass })
       });
       if (isApkCustomerApp && res.user?.role === 'admin') {
-        setAuthError('Đây là app dành riêng cho Khách Hàng. Quản lý vui lòng dùng trình duyệt Web.');
+        setAuthError('Ứng dụng này chỉ dành cho khách hàng.');
         return;
       }
       setAuthSuccess('Đăng nhập thành công!');
@@ -119,12 +117,8 @@ export default function App() {
         setCurrentUser(res.user);
         sessionStorage.setItem('ttg_user', JSON.stringify(res.user));
         if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
-        if (res.user.role === 'admin') {
-          setCurrentView('admin');
-        } else {
-          setCurrentView('customer');
-        }
-      }, 400);
+        setCurrentView(res.user.role === 'admin' ? 'admin' : 'customer');
+      }, 300);
     } catch (err) {
       setAuthError(err.message);
     } finally {
@@ -146,24 +140,18 @@ export default function App() {
           password: regPass
         })
       });
-      setAuthSuccess('Đăng ký tài khoản thành công! Đang chuyển vào cửa hàng...');
+      setAuthSuccess('Tạo tài khoản thành công!');
       setTimeout(() => {
         setCurrentUser(res.user);
         sessionStorage.setItem('ttg_user', JSON.stringify(res.user));
         if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
         setCurrentView('customer');
-      }, 700);
+      }, 450);
     } catch (err) {
       setAuthError(err.message);
     } finally {
       setAuthLoading(false);
     }
-  };
-
-  const setQuickAdmin = () => {
-    setAuthTab('login');
-    setLoginId('quanly1');
-    setLoginPass('quanly1');
   };
 
   const handleLogout = () => {
@@ -172,6 +160,7 @@ export default function App() {
     localStorage.removeItem('ttg_user');
     setLoginId('');
     setLoginPass('');
+    setShowLoginPass(false);
     setAuthError('');
     setAuthSuccess('');
     setAuthTab('login');
@@ -181,7 +170,7 @@ export default function App() {
     e.preventDefault();
     const clean = normalizeServerUrl(serverUrlInput);
     if (!clean) {
-      setServerTestStatus('Vui lòng nhập đường dẫn máy chủ hợp lệ (VD: https://taptakego.tail9f43b5.ts.net)');
+      setServerTestStatus('Nhập URL máy chủ hợp lệ (VD: https://taptakego.tail9f43b5.ts.net)');
       return;
     }
     setServerTesting(true);
@@ -193,10 +182,10 @@ export default function App() {
         throw new Error(`HTTP ${resp.status}`);
       }
       setServerUrl(clean);
-      setServerTestStatus('✓ Kết nối thành công! Đang áp dụng...');
-      setTimeout(() => window.location.reload(), 500);
+      setServerTestStatus('Kết nối thành công! Đang áp dụng...');
+      setTimeout(() => window.location.reload(), 400);
     } catch (err) {
-      setServerTestStatus(`⚠️ Chưa kết nối được (${err.message}). Vẫn lưu URL? Bấm "Lưu trực tiếp".`);
+      setServerTestStatus(`Chưa kết nối được (${err.message}).`);
     } finally {
       setServerTesting(false);
     }
@@ -210,58 +199,59 @@ export default function App() {
   };
 
   const serverConfigModal = showServerConfigModal ? (
-    <div className="fixed inset-0 z-[100] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[100] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
       <form
         onSubmit={handleTestAndSaveServer}
-        className="bg-white text-slate-800 rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
+        className="bg-white text-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4"
       >
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 className="font-black text-base text-slate-900 flex items-center gap-2">
-            <Settings className="w-5 h-5 text-blue-600" />
-            Đổi Địa Chỉ Server (Tailscale / LAN)
+          <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
+            <Settings className="w-4 h-4 text-blue-600" />
+            Địa chỉ Server
           </h3>
           <button
             type="button"
             onClick={() => { setShowServerConfigModal(false); setServerTestStatus(''); }}
-            className="text-slate-400 hover:text-slate-700 font-bold px-2 py-1"
+            aria-label="Đóng"
+            className="text-slate-400 hover:text-slate-700 font-bold px-2 py-1 rounded-lg"
           >
             ✕
           </button>
         </div>
 
         <div>
-          <label className="text-xs font-bold text-slate-700 block mb-1">URL Máy Chủ Backend</label>
+          <label htmlFor="server-url-input" className="text-xs font-semibold text-slate-700 block mb-1.5">
+            URL máy chủ
+          </label>
           <input
+            id="server-url-input"
             type="url"
             required
             value={serverUrlInput}
             onChange={(e) => setServerUrlInput(e.target.value)}
             placeholder="https://taptakego.tail9f43b5.ts.net"
-            className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full px-3.5 py-2.5 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500"
           />
-          <p className="text-[11px] text-slate-500 mt-1.5">
-            Khi chuyển sang domain Tailscale hoặc IP mới, bạn chỉ cần nhập lại link ở đây mà không cần cài lại file APK.
-          </p>
         </div>
 
         {serverTestStatus && (
-          <div className="p-2.5 rounded-xl bg-slate-100 text-xs font-semibold text-slate-700">
+          <div className="p-2.5 rounded-xl bg-slate-100 text-xs font-medium text-slate-700">
             {serverTestStatus}
           </div>
         )}
 
-        <div className="flex flex-wrap gap-2 pt-1">
+        <div className="flex gap-2 pt-1">
           <button
             type="submit"
             disabled={serverTesting}
-            className="flex-1 py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition"
+            className="flex-1 py-2.5 px-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition"
           >
-            {serverTesting ? 'Đang kiểm tra...' : 'Kiểm Tra & Lưu'}
+            {serverTesting ? 'Đang kiểm tra...' : 'Kiểm tra & Lưu'}
           </button>
           <button
             type="button"
             onClick={handleSaveServerDirect}
-            className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition"
+            className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
           >
             Lưu trực tiếp
           </button>
@@ -271,30 +261,28 @@ export default function App() {
   ) : null;
 
   // ==========================================
-  // 0. STANDALONE EXIT KIOSK TAB (/kiosk)
+  // 0. STANDALONE EXIT KIOSK (/kiosk)
   // ==========================================
   if (isKioskRoute) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col text-slate-100 font-['Plus_Jakarta_Sans',sans-serif]">
-        <header className="bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-6 h-14 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <BrandLogo className="w-9 h-9 rounded-xl shadow-md shadow-blue-500/25 shrink-0" />
-            <div className="flex items-center gap-2">
-              <span className="font-black text-white tracking-tight text-base">TAP TAKE GO</span>
-              <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
-                <Tv className="w-3 h-3" /> Màn Hình Cửa Ra Độc Lập
-              </span>
-            </div>
+      <div className="min-h-screen bg-[#090D16] flex flex-col text-slate-100">
+        <header className="bg-slate-900/80 backdrop-blur-md border-b border-slate-800/80 px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <BrandLogo className="w-8 h-8 shrink-0" />
+            <span className="font-extrabold text-white tracking-tight text-sm">TAP TAKE GO</span>
+            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-1">
+              <Tv className="w-3 h-3" /> Exit Kiosk
+            </span>
           </div>
           <div className="flex items-center gap-2 text-xs text-slate-400">
-            <span>{isConnected ? 'Kết nối Real-time' : 'Mất kết nối'}</span>
+            <span>{isConnected ? 'Trực tuyến' : 'Mất kết nối'}</span>
             <span
-              title={isConnected ? 'Socket.io Đang Kết Nối' : 'Mất Kết Nối'}
-              className={`w-2.5 h-2.5 rounded-full ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}
+              title={isConnected ? 'Đã kết nối' : 'Mất kết nối'}
+              className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400' : 'bg-rose-500'}`}
             />
           </div>
         </header>
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <ExitCheckoutKiosk />
         </main>
       </div>
@@ -302,192 +290,240 @@ export default function App() {
   }
 
   // ==========================================
-  // 1. LANDING AUTH SCREEN (IF NOT LOGGED IN)
+  // 1. LANDING AUTH SCREEN (CLEAN & MINIMAL)
   // ==========================================
   if (!currentUser) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 flex flex-col items-center justify-center p-4 relative overflow-hidden font-['Plus_Jakarta_Sans',sans-serif]">
-        {/* Ambient background blur elements */}
-        <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/20 rounded-full blur-3xl pointer-events-none" />
-        <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-indigo-600/20 rounded-full blur-3xl pointer-events-none" />
+      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+        {/* Subtle refined radial aura */}
+        <div
+          className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[680px] h-[420px] rounded-full opacity-60 blur-3xl"
+          style={{
+            background:
+              'radial-gradient(circle at 35% 40%, rgba(37, 99, 235, 0.14), transparent 62%), radial-gradient(circle at 70% 45%, rgba(16, 185, 129, 0.12), transparent 60%)'
+          }}
+        />
 
-        <div className="max-w-md w-full bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-8 relative z-10 animate-fade-in">
-          {/* Logo & Brand Header */}
-          <div className="text-center mb-6">
-            <BrandLogo className="w-16 h-16 mx-auto mb-3 rounded-3xl shadow-xl shadow-blue-500/25" />
-            <h1 className="text-2xl font-black text-slate-900 tracking-tight">TAP TAKE GO</h1>
-            <p className="text-xs text-slate-500 mt-1 font-medium">
-              Cửa Hàng Tiện Lợi Thông Minh Không Người Bán • IoT & VietQR
-            </p>
-          </div>
-
-          {/* Tab Switcher */}
-          <div className="flex bg-slate-100 p-1.5 rounded-2xl mb-6 border border-slate-200">
-            <button
-              onClick={() => { setAuthTab('login'); setAuthError(''); }}
-              className={`flex-1 py-2.5 rounded-xl font-bold text-xs transition-all ${
-                authTab === 'login' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Đăng Nhập
-            </button>
-            <button
-              onClick={() => { setAuthTab('register'); setAuthError(''); }}
-              className={`flex-1 py-2.5 rounded-xl font-bold text-xs transition-all ${
-                authTab === 'register' ? 'bg-white text-blue-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Đăng Ký Khách Hàng
-            </button>
-          </div>
-
-          {/* Feedback messages */}
-          {authError && (
-            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold rounded-xl mb-4">
-              {authError}
+        <main className="w-full max-w-[400px] relative z-10 animate-fade-in">
+          <div className="bg-white rounded-3xl shadow-[0_20px_50px_-20px_rgba(15,23,42,0.12)] border border-slate-200/80 p-7 sm:p-8">
+            {/* Brand Lockup */}
+            <div className="text-center mb-6">
+              <BrandLogo className="w-16 h-16 mx-auto mb-3 drop-shadow-sm" />
+              <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">TAP TAKE GO</h1>
+              <p className="text-xs text-slate-500 mt-1">Cửa hàng thông minh không người bán</p>
             </div>
-          )}
-          {authSuccess && (
-            <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold rounded-xl mb-4 flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4" /> {authSuccess}
-            </div>
-          )}
 
-          {/* TAB 1: LOGIN FORM */}
-          {authTab === 'login' ? (
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Tên đăng nhập / Số điện thoại
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+            {/* Clean Segmented Switcher */}
+            <div className="grid grid-cols-2 bg-slate-100/90 p-1 rounded-xl mb-6 border border-slate-200/70" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authTab === 'login'}
+                onClick={() => { setAuthTab('login'); setAuthError(''); setAuthSuccess(''); }}
+                className={`py-2 rounded-lg font-semibold text-xs transition-all ${
+                  authTab === 'login'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Đăng nhập
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authTab === 'register'}
+                onClick={() => { setAuthTab('register'); setAuthError(''); setAuthSuccess(''); }}
+                className={`py-2 rounded-lg font-semibold text-xs transition-all ${
+                  authTab === 'register'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Đăng ký
+              </button>
+            </div>
+
+            {/* Feedback alerts */}
+            {authError && (
+              <div role="alert" className="p-3 bg-rose-50 border border-rose-200/80 text-rose-700 text-xs font-medium rounded-xl mb-4">
+                {authError}
+              </div>
+            )}
+            {authSuccess && (
+              <div role="status" className="p-3 bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-medium rounded-xl mb-4 flex items-center gap-1.5">
+                <CheckCircle2 className="w-4 h-4 shrink-0" /> {authSuccess}
+              </div>
+            )}
+
+            {/* LOGIN FORM */}
+            {authTab === 'login' ? (
+              <form onSubmit={handleLoginSubmit} className="space-y-4">
+                <div>
+                  <label htmlFor="login-username" className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Số điện thoại hoặc tên đăng nhập
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-username"
+                      name="username"
+                      type="text"
+                      required
+                      autoComplete="username"
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      enterKeyHint="next"
+                      value={loginId}
+                      onChange={(e) => setLoginId(e.target.value)}
+                      placeholder="Nhập SĐT hoặc tài khoản"
+                      className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="login-password" className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Mật khẩu
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="login-password"
+                      name="password"
+                      type={showLoginPass ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      enterKeyHint="done"
+                      value={loginPass}
+                      onChange={(e) => setLoginPass(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPass((v) => !v)}
+                      aria-label={showLoginPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 rounded-lg transition"
+                    >
+                      {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-sm font-semibold shadow-sm shadow-blue-600/20 transition active:scale-[0.99]"
+                >
+                  {authLoading ? 'Đang xác thực...' : 'Đăng nhập'}
+                </button>
+
+                {isApkCustomerApp && (
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                    <span className="truncate font-mono max-w-[220px]">
+                      {getServerUrl() || DEFAULT_REMOTE_SERVER}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setServerUrlInput(getServerUrl() || DEFAULT_REMOTE_SERVER);
+                        setShowServerConfigModal(true);
+                      }}
+                      className="font-semibold text-blue-600 hover:underline shrink-0"
+                    >
+                      Đổi server
+                    </button>
+                  </div>
+                )}
+              </form>
+            ) : (
+              /* REGISTER FORM */
+              <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+                <div>
+                  <label htmlFor="reg-name" className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Họ và tên
+                  </label>
                   <input
+                    id="reg-name"
+                    name="name"
                     type="text"
                     required
-                    value={loginId}
-                    onChange={(e) => setLoginId(e.target.value)}
-                    placeholder="quanly1 hoặc SĐT khách..."
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    autoComplete="name"
+                    enterKeyHint="next"
+                    value={regName}
+                    onChange={(e) => setRegName(e.target.value)}
+                    placeholder="Nguyễn Văn A"
+                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
                   />
                 </div>
-              </div>
 
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Mật khẩu</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-                  <input
-                    type="password"
-                    required
-                    value={loginPass}
-                    onChange={(e) => setLoginPass(e.target.value)}
-                    placeholder="••••••••"
-                    className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                <div>
+                  <label htmlFor="reg-phone" className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Số điện thoại
+                  </label>
+                  <div className="relative">
+                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="reg-phone"
+                      name="tel"
+                      type="tel"
+                      required
+                      autoComplete="tel"
+                      inputMode="tel"
+                      enterKeyHint="next"
+                      value={regPhone}
+                      onChange={(e) => setRegPhone(e.target.value)}
+                      placeholder="0912345678"
+                      className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-mono transition"
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-sm font-bold shadow-lg shadow-blue-500/25 transition active:scale-95"
-              >
-                {authLoading ? 'Đang xác thực...' : 'Đăng Nhập'}
-              </button>
-
-              {/* Quick Login Button For Admin (Web only, hidden on Customer APK) */}
-              {!isApkCustomerApp && (
-                <div className="pt-3 border-t border-slate-100 text-center">
-                  <p className="text-[11px] text-slate-400 mb-2 font-semibold">Dành cho Quản trị viên:</p>
-                  <button
-                    type="button"
-                    onClick={setQuickAdmin}
-                    className="w-full py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border border-indigo-200"
-                  >
-                    <Shield className="w-3.5 h-3.5 text-indigo-600" />
-                    ⚡ Điền nhanh Quản Lý (quanly1 / quanly1)
-                  </button>
+                <div>
+                  <label htmlFor="reg-password" className="text-xs font-semibold text-slate-700 block mb-1.5">
+                    Mật khẩu
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="reg-password"
+                      name="new-password"
+                      type={showRegPass ? 'text' : 'password'}
+                      required
+                      minLength={3}
+                      autoComplete="new-password"
+                      enterKeyHint="done"
+                      value={regPass}
+                      onChange={(e) => setRegPass(e.target.value)}
+                      placeholder="Tối thiểu 3 ký tự"
+                      className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRegPass((v) => !v)}
+                      aria-label={showRegPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 rounded-lg transition"
+                    >
+                      {showRegPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
                 </div>
-              )}
 
-              {isApkCustomerApp && (
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                  <span className="truncate font-mono max-w-[210px]">
-                    Server: {getServerUrl() || DEFAULT_REMOTE_SERVER}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setServerUrlInput(getServerUrl() || DEFAULT_REMOTE_SERVER);
-                      setShowServerConfigModal(true);
-                    }}
-                    className="font-bold text-blue-600 hover:underline shrink-0"
-                  >
-                    Đổi URL
-                  </button>
-                </div>
-              )}
-            </form>
-          ) : (
-            /* TAB 2: REGISTER FORM */
-            <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Họ và tên của bạn *</label>
-                <input
-                  type="text"
-                  required
-                  value={regName}
-                  onChange={(e) => setRegName(e.target.value)}
-                  placeholder="VD: Lê Hoàng Nam"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-sm font-semibold shadow-sm shadow-blue-600/20 transition active:scale-[0.99]"
+                >
+                  {authLoading ? 'Đang tạo tài khoản...' : 'Tạo tài khoản'}
+                </button>
+              </form>
+            )}
+          </div>
 
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Số điện thoại *</label>
-                <div className="relative">
-                  <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    required
-                    value={regPhone}
-                    onChange={(e) => setRegPhone(e.target.value)}
-                    placeholder="0912345678"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Mật khẩu *</label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="password"
-                    required
-                    value={regPass}
-                    onChange={(e) => setRegPass(e.target.value)}
-                    placeholder="Tối thiểu 3 ký tự"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-sm font-bold shadow-lg shadow-blue-500/25 transition active:scale-95"
-              >
-                {authLoading ? 'Đang tạo tài khoản...' : 'Tạo Tài Khoản & Bắt Đầu Mua Sắm'}
-              </button>
-            </form>
-          )}
-        </div>
-
-        <p className="text-center text-xs text-slate-400 mt-6 relative z-10">
-          Tap Take Go — Hệ thống bán lẻ tự động • Node.js + MQTT + WebSockets + VietQR
-        </p>
+          <p className="text-center text-[11px] text-slate-400 mt-5">
+            Tap Take Go • Smart Retail
+          </p>
+        </main>
         {serverConfigModal}
       </div>
     );
@@ -499,51 +535,54 @@ export default function App() {
   const isAdmin = currentUser.role === 'admin';
 
   return (
-    <div className="min-h-screen bg-slate-100/70 flex flex-col text-slate-800 font-['Plus_Jakarta_Sans',sans-serif]">
-      {/* Top Navbar */}
-      <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200 shadow-sm">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
-          {/* Logo & Brand */}
-          <div className="flex items-center gap-3">
-            <BrandLogo className="w-10 h-10 rounded-2xl shadow-md shadow-blue-500/20 shrink-0" />
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-black text-slate-900 tracking-tight text-lg">TAP TAKE GO</span>
-                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                  isAdmin ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700'
-                }`}>
-                  {isAdmin ? 'Quản Lý Portal' : 'Khách Hàng Portal'}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-500 hidden sm:block">
-                {isAdmin ? 'Không gian Quản trị & Giám sát hệ thống' : 'Không gian Mua sắm & Giỏ hàng của bạn'}
-              </p>
+    <div className="min-h-screen bg-[#F8FAFC] flex flex-col text-slate-900">
+      {/* Clean Minimal Top Header */}
+      <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-15 py-2.5 flex items-center justify-between gap-3">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <BrandLogo className="w-9 h-9 shrink-0" />
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-extrabold text-slate-900 tracking-tight text-base truncate">
+                TAP TAKE GO
+              </span>
+              <span
+                className={`hidden sm:inline-flex text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  isAdmin
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200/70'
+                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                }`}
+              >
+                {isAdmin ? 'Quản lý' : 'Khách hàng'}
+              </span>
             </div>
           </div>
 
-          {/* Navigation View Switcher (DEDICATED PER ROLE) */}
-          <nav className="flex items-center gap-1 sm:gap-1.5 bg-slate-100 p-1 rounded-2xl border border-slate-200">
+          {/* Dedicated Role View Indicator */}
+          <nav aria-label="Điều hướng chính" className="hidden md:flex items-center bg-slate-100/90 p-1 rounded-xl border border-slate-200/70">
             {isAdmin ? (
               <button
+                type="button"
                 onClick={() => setCurrentView('admin')}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white text-blue-600 shadow-sm"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-sm"
               >
-                <Settings className="w-3.5 h-3.5" />
+                <Settings className="w-3.5 h-3.5 text-blue-600" />
                 <span>Quản Trị & Giám Sát</span>
               </button>
             ) : (
               <button
+                type="button"
                 onClick={() => setCurrentView('customer')}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-white text-blue-600 shadow-sm"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-sm"
               >
-                <Smartphone className="w-3.5 h-3.5" />
+                <Smartphone className="w-3.5 h-3.5 text-blue-600" />
                 <span>Giỏ Hàng & Thẻ Của Tôi</span>
               </button>
             )}
           </nav>
 
-          {/* User Info & Logout Button */}
-          <div className="flex items-center gap-2">
+          {/* Account & Status */}
+          <div className="flex items-center gap-2 shrink-0">
             {isApkCustomerApp && (
               <button
                 type="button"
@@ -551,62 +590,55 @@ export default function App() {
                   setServerUrlInput(getServerUrl() || DEFAULT_REMOTE_SERVER);
                   setShowServerConfigModal(true);
                 }}
-                title="Đổi địa chỉ Server (Tailscale / LAN)"
-                className="p-2 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-xl transition flex items-center gap-1 text-xs font-bold"
+                title="Đổi địa chỉ Server"
+                className="p-2 text-slate-500 hover:text-blue-600 hover:bg-slate-100 rounded-xl transition flex items-center gap-1 text-xs font-semibold"
               >
                 <Settings className="w-4 h-4" />
                 <span className="hidden sm:inline">Server</span>
               </button>
             )}
 
-            <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
-              isAdmin
-                ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
-                : 'bg-blue-100 text-blue-800 border border-blue-200'
-            }`}>
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100/90 text-slate-700 border border-slate-200/70">
               {isAdmin ? (
                 <>
-                  <Shield className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Quản Lý:</span> quanly1
+                  <Shield className="w-3.5 h-3.5 text-blue-600" />
+                  <span>{currentUser.username || 'quanly1'}</span>
                 </>
               ) : (
                 <>
                   <User className="w-3.5 h-3.5 text-blue-600" />
-                  <span className="max-w-[120px] truncate">{currentUser.name}</span>
+                  <span className="max-w-[110px] truncate">{currentUser.name}</span>
                 </>
               )}
             </div>
 
             <button
+              type="button"
               onClick={handleLogout}
-              title="Đăng xuất khỏi tài khoản"
-              className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition flex items-center gap-1 text-xs font-bold"
+              title="Đăng xuất"
+              className="px-2.5 py-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition flex items-center gap-1.5 text-xs font-semibold"
             >
               <LogOut className="w-4 h-4" />
-              <span className="hidden sm:inline">Đăng Xuất</span>
+              <span className="hidden sm:inline">Đăng xuất</span>
             </button>
 
-            {/* Socket Dot */}
-            <span 
-              title={isConnected ? 'Socket.io Đang Kết Nối' : 'Mất Kết Nối'}
-              className={`w-2.5 h-2.5 rounded-full ml-1 ${isConnected ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`} 
+            <span
+              title={isConnected ? 'Đã kết nối real-time' : 'Mất kết nối'}
+              className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-500' : 'bg-rose-500'}`}
             />
           </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
         {!isAdmin && <CustomerPortal user={currentUser} />}
-
         {isAdmin && <AdminPortal />}
       </main>
 
-      {/* Footer */}
-      <footer className="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
-        <p>
-          Tap Take Go — Hệ thống bán lẻ thông minh tự động hoá • Đang đăng nhập: <strong>{currentUser.name}</strong> ({isAdmin ? 'Quản Lý' : 'Khách Hàng'})
-        </p>
+      {/* Minimal Footer */}
+      <footer className="border-t border-slate-200/70 bg-white/60 py-3 text-center text-[11px] text-slate-400">
+        Tap Take Go • Smart Retail
       </footer>
       {serverConfigModal}
     </div>

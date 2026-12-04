@@ -1,42 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <title>Tap Take Go</title>
   <defs>
-    <linearGradient id="ttgBg" x1="8" y1="6" x2="92" y2="96" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1D4ED8"/>
-      <stop offset="55%" stop-color="#4F46E5"/>
-      <stop offset="100%" stop-color="#0284C7"/>
+    <linearGradient id="bagBlue" x1="76" y1="168" x2="352" y2="432" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
     </linearGradient>
-    <radialGradient id="ttgGlow" cx="82%" cy="18%" r="55%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.45"/>
-      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="ttgBag" x1="22" y1="38" x2="68" y2="84" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#E0E7FF"/>
+    <linearGradient id="goEmerald" x1="202" y1="306" x2="438" y2="306" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#10B981"/>
     </linearGradient>
-    <linearGradient id="ttgGo" x1="34" y1="61" x2="80" y2="61" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2563EB"/>
-      <stop offset="55%" stop-color="#06B6D4"/>
-      <stop offset="100%" stop-color="#34D399"/>
+    <linearGradient id="tapWave" x1="320" y1="80" x2="442" y2="194" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#10B981"/>
     </linearGradient>
   </defs>
 
-  <!-- Modern Squircle Base -->
-  <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#ttgBg)"/>
-  <rect x="2" y="2" width="96" height="96" rx="24" fill="url(#ttgGlow)"/>
-  <rect x="3" y="3" width="94" height="94" rx="23" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+  <!-- TAKE: Compact centered shopping bag handle (classic tote proportions) -->
+  <path d="M 164 188 V 156 C 164 118 192 92 224 92 C 256 92 284 118 284 156 V 188"
+        stroke="#2563EB" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
 
-  <!-- TAP: Contactless RFID/NFC Signal Arcs (Top-Right) -->
-  <path d="M 65 25 A 10 10 0 0 1 75 35" stroke="#67E8F9" stroke-width="4.2" stroke-linecap="round"/>
-  <path d="M 67 15.5 A 19 19 0 0 1 84.5 33" stroke="#34D399" stroke-width="4.2" stroke-linecap="round"/>
+  <!-- TAP: Two bold contactless RFID/NFC arcs (top-right) -->
+  <path d="M 332 132 A 54 54 0 0 1 386 186" stroke="#38BDF8" stroke-width="26" stroke-linecap="round"/>
+  <path d="M 342 80 A 106 106 0 0 1 438 176" stroke="url(#tapWave)" stroke-width="26" stroke-linecap="round"/>
 
-  <!-- TAKE: Minimalist Smart Shopping Bag -->
-  <path d="M 33 41 V 34 C 33 26.8 38.4 21.5 45 21.5 C 51.6 21.5 57 26.8 57 34 V 41"
-        stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 24.5 41 H 65.5 C 68.5 41 70.6 43.7 70 46.7 L 66 74.5 C 65.3 79.1 61.4 82.5 56.8 82.5 H 33.2 C 28.6 82.5 24.7 79.1 24 74.5 L 20 46.7 C 19.4 43.7 21.5 41 24.5 41 Z"
-        fill="url(#ttgBag)"/>
+  <!-- TAKE: Sculpted open-right geometric shopping tote with crisp clearspace around the GO arrow -->
+  <path d="M 110 184 H 316 C 330 184 340 195 338 209 L 335 228 C 333 239 324 248 312 248 H 214 C 183 248 158 273 158 304 C 158 335 183 360 214 360 H 308 C 320 360 329 369 327 381 L 324 396 C 320 417 302 432 280 432 H 148 C 122 432 100 412 97 386 L 78 214 C 76 197 91 184 110 184 Z"
+        fill="url(#bagBlue)"/>
 
-  <!-- GO: Dynamic Forward Motion Arrow Breaking Seamlessly Outward -->
-  <rect x="31" y="57.2" width="44" height="7.6" rx="3.8" fill="url(#ttgGo)"/>
-  <path d="M 63 49.5 L 77.5 61 L 63 72.5" stroke="#34D399" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M 63 49.5 L 77.5 61 L 63 72.5" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- GO: Seamless emerald-cyan forward motion arrow with deliberate negative-space separation -->
+  <rect x="200" y="286" width="194" height="36" rx="18" fill="url(#goEmerald)"/>
+  <path d="M 352 242 L 426 304 L 352 366" stroke="#10B981" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

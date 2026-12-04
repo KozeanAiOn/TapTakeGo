@@ -273,30 +273,24 @@ export default function ExitCheckoutKiosk() {
   // STANDBY SCREEN (NO ACTIVE CART AT GATE)
   if (!activeCart || !activeCart.items || activeCart.items.length === 0) {
     return (
-      <div className="min-h-[85vh] bg-slate-900 rounded-3xl p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl relative overflow-hidden">
-        <div className="w-24 h-24 bg-blue-500/10 text-blue-400 rounded-3xl flex items-center justify-center mb-6 border border-blue-500/20 shadow-inner">
-          <QrCode className="w-12 h-12" />
+      <div className="min-h-[82vh] bg-slate-900/90 rounded-3xl p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl">
+        <div className="w-20 h-20 bg-blue-500/10 text-blue-400 rounded-2xl flex items-center justify-center mb-5 border border-blue-500/20">
+          <QrCode className="w-10 h-10" />
         </div>
 
-        <span className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-blue-500/15 text-blue-300 text-xs font-bold uppercase tracking-wider mb-3 border border-blue-500/30">
-          Màn Hình Thanh Toán Tự Động Cửa Ra (Kiosk)
-        </span>
-
-        <h2 className="text-3xl sm:text-4xl font-extrabold mb-3">Sẵn Sàng Thanh Toán</h2>
-        <p className="text-slate-400 max-w-md text-sm mb-8">
-          Khi khách hàng bước tới cửa ra, hệ thống cảm biến sẽ nhận diện từng khách và hiển thị mã VietQR riêng biệt tương ứng.
+        <h2 className="text-2xl sm:text-3xl font-extrabold mb-2">Sẵn sàng thanh toán</h2>
+        <p className="text-slate-400 max-w-sm text-sm mb-7">
+          Quẹt thẻ tại cổng ra để hiển thị hóa đơn và mã VietQR.
         </p>
 
-        <div className="flex flex-col sm:flex-row gap-3">
-          <button
-            onClick={fetchInitialData}
-            disabled={loading}
-            className="px-6 py-3.5 bg-blue-600 hover:bg-blue-500 text-white rounded-2xl font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition active:scale-95"
-          >
-            <RefreshCw className="w-4 h-4" />
-            Kiểm Tra Giỏ Hàng Đang Có Trong Cửa Hàng
-          </button>
-        </div>
+        <button
+          onClick={fetchInitialData}
+          disabled={loading}
+          className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-semibold text-xs flex items-center gap-2 transition active:scale-[0.99]"
+        >
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          Làm mới
+        </button>
       </div>
     );
   }
@@ -427,13 +421,10 @@ export default function ExitCheckoutKiosk() {
             </span>
           </div>
 
-          <h3 className="text-base font-bold text-blue-300 mb-1 flex items-center gap-1.5">
-            <QrCode className="w-5 h-5 text-blue-400" />
-            QUÉT MÃ VIETQR ĐỂ THANH TOÁN
+          <h3 className="text-sm font-bold text-blue-300 mb-3 flex items-center gap-1.5">
+            <QrCode className="w-4 h-4 text-blue-400" />
+            Quét VietQR để thanh toán
           </h3>
-          <p className="text-xs text-slate-400 mb-4">
-            Mở bất kỳ App Ngân Hàng (VCB, MB, Tech, Momo...) quét mã bên dưới
-          </p>
 
           {/* QR Container */}
           <div className="bg-white p-3.5 rounded-3xl shadow-2xl border-4 border-blue-500/30 animate-pulse-glow max-w-[280px]">
@@ -483,23 +474,21 @@ export default function ExitCheckoutKiosk() {
         </div>
       </div>
 
-      {/* Kiosk Footer with Fast Simulation Action */}
-      <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">
+      {/* Kiosk Footer */}
+      <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-xs text-slate-400">
-          <ShieldCheck className="w-4 h-4 text-blue-400" />
-          Hệ thống bảo mật tự động • Cổng từ chỉ mở khi ngân hàng báo Có thành công
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          Cổng tự động mở ngay khi xác nhận thanh toán
         </div>
 
-        <div className="flex items-center gap-3">
-          <button
-            onClick={handleSimulatePayment}
-            disabled={loading}
-            className="px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-lg shadow-emerald-700/30 transition active:scale-95"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            [Thử Nghiệm] Giả Lập Ngân Hàng Bắn Tiền Cho Đơn #{activeCart.order_code}
-          </button>
-        </div>
+        <button
+          onClick={handleSimulatePayment}
+          disabled={loading}
+          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.99]"
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          Mô phỏng thanh toán #{activeCart.order_code}
+        </button>
       </div>
     </div>
   );

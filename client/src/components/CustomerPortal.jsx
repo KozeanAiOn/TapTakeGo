@@ -293,82 +293,76 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
 
   return (
     <div className="max-w-2xl mx-auto pb-12">
-      {/* Header Profile Card */}
-      <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 rounded-3xl p-6 text-white shadow-xl mb-6 relative overflow-hidden">
-        <div className="absolute right-0 top-0 translate-x-4 -translate-y-4 w-40 h-40 bg-white/10 rounded-full blur-2xl pointer-events-none" />
-        
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center font-bold text-xl border border-white/20 shadow-inner">
-              {currentUser?.name ? currentUser.name.charAt(0) : <User className="w-6 h-6" />}
+      {/* Compact Customer Profile Card */}
+      <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 rounded-3xl p-5 sm:p-6 text-white shadow-lg mb-5 relative overflow-hidden">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md flex items-center justify-center font-bold text-lg border border-white/15 shrink-0">
+              {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : <User className="w-5 h-5" />}
             </div>
-            <div>
-              <h2 className="text-xl font-bold">{currentUser?.name || 'Khách Hàng'}</h2>
-              <p className="text-blue-100 text-sm flex items-center gap-1.5 font-mono">
-                <Smartphone className="w-4 h-4 opacity-80" />
-                {currentUser?.phone_number || 'Chưa đăng nhập'}
+            <div className="min-w-0">
+              <h2 className="text-lg font-bold truncate">{currentUser?.name || 'Khách hàng'}</h2>
+              <p className="text-slate-300 text-xs flex items-center gap-1.5 font-mono">
+                <Smartphone className="w-3.5 h-3.5 opacity-75" />
+                {currentUser?.phone_number || '—'}
               </p>
             </div>
           </div>
 
-          <div className="text-right">
-            <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold backdrop-blur-md ${
-              isInStore ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-400/30 animate-pulse' : 'bg-white/15 text-blue-100'
-            }`}>
-              <span className={`w-2 h-2 rounded-full ${isInStore ? 'bg-emerald-400' : 'bg-slate-300'}`} />
-              {isInStore ? 'Đang trong cửa hàng' : 'Ngoài cửa hàng'}
-            </span>
-          </div>
+          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold shrink-0 ${
+            isInStore ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30' : 'bg-white/10 text-slate-300 border border-white/10'
+          }`}>
+            <span className={`w-2 h-2 rounded-full ${isInStore ? 'bg-emerald-400' : 'bg-slate-400'}`} />
+            {isInStore ? 'Trong cửa hàng' : 'Ngoài cửa hàng'}
+          </span>
         </div>
 
-        {/* RFID Card ID & QR Identity Badge */}
-        <div className="bg-white/10 backdrop-blur-md rounded-2xl p-4 border border-white/15 flex items-center justify-between mt-2">
+        {/* RFID Card Row */}
+        <div className="bg-white/10 rounded-2xl px-4 py-3 border border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <CreditCard className="w-6 h-6 text-blue-200" />
+            <CreditCard className="w-5 h-5 text-sky-300 shrink-0" />
             <div>
-              <p className="text-xs text-blue-200 font-medium">Mã Thẻ Định Danh RFID Của Bạn</p>
-              <p className="font-mono font-bold tracking-wider text-base">{currentUser?.rfid_card_id || 'CHƯA CẤP THẺ'}</p>
+              <p className="text-[11px] text-slate-300">Thẻ RFID</p>
+              <p className="font-mono font-bold tracking-wider text-sm">{currentUser?.rfid_card_id || 'Chưa cấp thẻ'}</p>
             </div>
           </div>
           {currentUser?.rfid_card_id && (
-            <div className="bg-white p-1.5 rounded-xl shadow-sm">
+            <div className="bg-white p-1 rounded-xl shadow-sm">
               <img 
                 src={resolveApiUrl(`/api/settings/qr-image?text=${encodeURIComponent(currentUser.rfid_card_id)}`)}
-                alt="QR Card"
-                className="w-10 h-10 object-contain rounded-lg"
+                alt="QR RFID"
+                className="w-9 h-9 object-contain rounded-lg"
               />
             </div>
           )}
         </div>
 
-        {/* Quick Auth Actions */}
         {onOpenAuthModal && (
-          <div className="mt-4 pt-3 border-t border-white/15 flex items-center justify-between text-xs">
-            <span className="text-blue-200">Bạn muốn đổi tài khoản hoặc đăng ký mới?</span>
+          <div className="mt-3 pt-3 border-t border-white/10 flex justify-end">
             <button
               onClick={onOpenAuthModal}
-              className="px-3 py-1.5 bg-white/20 hover:bg-white/30 rounded-xl font-bold transition flex items-center gap-1 text-white border border-white/20"
+              className="px-3 py-1.5 bg-white/15 hover:bg-white/25 rounded-xl font-semibold text-xs transition inline-flex items-center gap-1.5 text-white"
             >
-              <UserPlus className="w-3.5 h-3.5" /> Đăng Nhập / Tạo Tài Khoản
+              <UserPlus className="w-3.5 h-3.5" /> Đổi tài khoản
             </button>
           </div>
         )}
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-200 mb-6 bg-white rounded-2xl p-1 shadow-sm">
+      <div className="grid grid-cols-3 gap-1 mb-5 bg-white rounded-2xl p-1 border border-slate-200/80 shadow-sm">
         <button
           onClick={() => setActiveTab('cart')}
-          className={`flex-1 py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all ${
+          className={`py-2.5 px-3 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all ${
             activeTab === 'cart'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
           }`}
         >
-          <ShoppingBag className="w-4 h-4" />
-          Giỏ Hàng Của Tôi
+          <ShoppingBag className="w-4 h-4 shrink-0" />
+          <span>Giỏ hàng</span>
           {activeCart?.items?.length > 0 && (
-            <span className="w-5 h-5 rounded-full bg-amber-400 text-slate-900 text-xs font-bold flex items-center justify-center">
+            <span className="min-w-5 h-5 px-1 rounded-full bg-amber-400 text-slate-900 text-[11px] font-bold flex items-center justify-center tabular-nums">
               {activeCart.items.reduce((sum, i) => sum + i.quantity, 0)}
             </span>
           )}
@@ -376,26 +370,26 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
 
         <button
           onClick={() => setActiveTab('history')}
-          className={`flex-1 py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all ${
+          className={`py-2.5 px-3 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all ${
             activeTab === 'history'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
           }`}
         >
-          <Clock className="w-4 h-4" />
-          Hóa Đơn ({orders.length})
+          <Clock className="w-4 h-4 shrink-0" />
+          <span>Hóa đơn ({orders.length})</span>
         </button>
 
         <button
           onClick={() => setActiveTab('complaints')}
-          className={`flex-1 py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition-all ${
+          className={`py-2.5 px-3 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all ${
             activeTab === 'complaints'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'text-slate-600 hover:text-slate-900'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
           }`}
         >
-          <AlertCircle className="w-4 h-4" />
-          Khiếu Nại ({complaints.length})
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>Khiếu nại ({complaints.length})</span>
         </button>
       </div>
 
@@ -403,46 +397,28 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
       {activeTab === 'cart' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between px-1">
-            <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2">
-              <span>Hàng trong giỏ ảo của {currentUser?.name || 'bạn'}</span>
-              {isInStore && (
-                <span className="text-xs bg-emerald-100 text-emerald-700 px-2.5 py-0.5 rounded-full font-semibold border border-emerald-200 flex items-center gap-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-                  Cập nhật độc lập theo thẻ của bạn
-                </span>
-              )}
-            </h3>
+            <h3 className="font-bold text-slate-900 text-base">Sản phẩm đã lấy</h3>
             <button
               onClick={() => currentUser && loadCustomerData(currentUser)}
               disabled={loading}
-              className="text-xs text-blue-600 hover:text-blue-800 flex items-center gap-1 font-semibold disabled:opacity-50 transition"
-              title="Cập nhật giỏ hàng và trạng thái mới nhất từ hệ thống"
+              className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1 font-semibold disabled:opacity-50 transition"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              {loading ? 'Đang làm mới...' : 'Làm mới'}
+              Làm mới
             </button>
           </div>
 
           {!activeCart || !activeCart.items || activeCart.items.length === 0 ? (
-            <div className="bg-white rounded-3xl p-10 text-center border border-slate-200 shadow-sm">
-              <div className="w-20 h-20 bg-blue-50 text-blue-500 rounded-3xl mx-auto flex items-center justify-center mb-4">
-                <ShoppingBag className="w-10 h-10" />
+            <div className="bg-white rounded-3xl p-10 text-center border border-slate-200/80 shadow-sm">
+              <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl mx-auto flex items-center justify-center mb-4">
+                <ShoppingBag className="w-8 h-8" />
               </div>
-              <h4 className="text-lg font-bold text-slate-800 mb-1">Giỏ hàng của bạn đang trống</h4>
-              <p className="text-slate-500 text-sm max-w-sm mx-auto mb-6">
-                {isInStore 
-                  ? 'Bạn đang ở trong cửa hàng. Khi bạn nhấc sản phẩm từ kệ, danh sách hàng đã lấy và mã QR thanh toán sẽ hiển thị ngay tại đây!'
-                  : 'Bạn chưa quẹt thẻ RFID vào cổng cửa hàng, hoặc chưa lấy món hàng nào từ kệ.'
-                }
+              <h4 className="text-base font-bold text-slate-900 mb-1">Giỏ hàng của bạn đang trống</h4>
+              <p className="text-slate-500 text-xs max-w-xs mx-auto">
+                {isInStore
+                  ? 'Nhấc sản phẩm trên kệ để tự động thêm vào giỏ và tạo mã VietQR.'
+                  : 'Quẹt thẻ RFID tại cổng vào để bắt đầu mua sắm.'}
               </p>
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs text-slate-600 max-w-md mx-auto text-left">
-                <p className="font-bold text-slate-800 mb-1">💡 Quy trình mua sắm tự động:</p>
-                <ol className="list-decimal list-inside space-y-1">
-                  <li>Quẹt thẻ RFID <strong>{currentUser?.rfid_card_id}</strong> tại cổng vào.</li>
-                  <li>Nhấc sản phẩm bạn muốn mua trên kệ hàng thông minh.</li>
-                  <li>Xem danh sách món đã lấy và <strong>Mã QR Thanh Toán</strong> hiện trực tiếp tại đây.</li>
-                </ol>
-              </div>
             </div>
           ) : (
             <div className="space-y-4">
@@ -450,7 +426,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                 {/* Order code header */}
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
                   <div>
-                    <span className="text-xs text-slate-400">Mã đơn giỏ hàng:</span>
+                    <span className="text-xs text-slate-400">Mã đơn</span>
                     <span className="font-mono font-bold text-blue-600 ml-1.5 text-sm">#{activeCart.order_code}</span>
                   </div>
                   <button
@@ -492,8 +468,8 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                 {/* Total Summary */}
                 <div className="mt-6 pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <p className="text-xs text-slate-500 font-medium">Tổng tiền thanh toán của bạn</p>
-                    <p className="text-2xl font-black text-slate-900">{formatVND(activeCart.total_amount)}</p>
+                    <p className="text-xs text-slate-500 font-medium">Tổng thanh toán</p>
+                    <p className="text-2xl font-extrabold text-slate-900 tabular-nums">{formatVND(activeCart.total_amount)}</p>
                   </div>
                   
                   <button
@@ -512,10 +488,10 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                 <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white rounded-3xl p-6 border border-blue-800/60 shadow-xl">
                   <div className="flex items-center justify-between mb-4">
                     <div>
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-bold mb-1">
-                        <QrCode className="w-3.5 h-3.5" /> Mã QR Thanh Toán Của Bạn
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-semibold mb-1">
+                        <QrCode className="w-3.5 h-3.5" /> VietQR
                       </span>
-                      <h4 className="text-lg font-black">Quét VietQR để thanh toán đơn #{activeCart.order_code}</h4>
+                      <h4 className="text-base font-bold">Thanh toán đơn #{activeCart.order_code}</h4>
                     </div>
                     <span className="text-xl font-black text-amber-400 font-mono">{formatVND(activeCart.total_amount)}</span>
                   </div>
@@ -565,10 +541,10 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                       <button
                         onClick={handleCustomerSimulatePayment}
                         disabled={checkoutLoading}
-                        className="w-full py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black rounded-xl text-xs flex items-center justify-center gap-2 transition active:scale-95"
+                        className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        [Thử Nghiệm] Giả Lập Đã Chuyển Khoản
+                        Mô phỏng đã thanh toán
                       </button>
                     </div>
                   </div>
@@ -583,7 +559,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
       {activeTab === 'history' && (
         <div className="space-y-4">
           <div className="flex items-center justify-between px-1">
-            <h3 className="font-bold text-slate-900 text-lg">Lịch sử hóa đơn của {currentUser?.name} ({orders.length})</h3>
+            <h3 className="font-bold text-slate-900 text-base">Lịch sử hóa đơn ({orders.length})</h3>
             <button
               onClick={() => currentUser && loadCustomerData(currentUser)}
               className="text-xs text-blue-600 font-bold hover:underline"
@@ -638,9 +614,9 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
       {activeTab === 'complaints' && (
         <div className="space-y-4">
           <form onSubmit={handleSubmitComplaint} className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm space-y-4">
-            <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
-              <AlertCircle className="w-5 h-5 text-amber-500" />
-              Gửi Khiếu Nại / Phản Hồi Tới Quản Lý
+            <h3 className="font-bold text-slate-900 text-sm flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-500" />
+              Gửi khiếu nại
             </h3>
 
             {complaintNotice && (
@@ -866,10 +842,10 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                 <button
                   onClick={handleCustomerSimulatePayment}
                   disabled={checkoutLoading}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-700/30 transition active:scale-95"
+                  className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  [Thử Nghiệm] Giả Lập Tôi Đã Chuyển Tiền Thành Công
+                  Mô phỏng đã thanh toán
                 </button>
               </div>
             </div>
