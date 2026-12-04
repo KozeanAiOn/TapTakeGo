@@ -11,6 +11,7 @@ import {
 import CustomerPortal from './components/CustomerPortal';
 import ExitCheckoutKiosk from './components/ExitCheckoutKiosk';
 import AdminPortal from './components/AdminPortal';
+import BrandLogo from './components/BrandLogo';
 import { 
   Smartphone, 
   Tv, 
@@ -277,9 +278,7 @@ export default function App() {
       <div className="min-h-screen bg-slate-950 flex flex-col text-slate-100 font-['Plus_Jakarta_Sans',sans-serif]">
         <header className="bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center font-black text-base">
-              🛒
-            </div>
+            <BrandLogo className="w-9 h-9 rounded-xl shadow-md shadow-blue-500/25 shrink-0" />
             <div className="flex items-center gap-2">
               <span className="font-black text-white tracking-tight text-base">TAP TAKE GO</span>
               <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
@@ -315,9 +314,7 @@ export default function App() {
         <div className="max-w-md w-full bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-white/20 p-8 relative z-10 animate-fade-in">
           {/* Logo & Brand Header */}
           <div className="text-center mb-6">
-            <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center text-3xl font-black mx-auto mb-3 shadow-xl shadow-blue-500/25">
-              🛒
-            </div>
+            <BrandLogo className="w-16 h-16 mx-auto mb-3 rounded-3xl shadow-xl shadow-blue-500/25" />
             <h1 className="text-2xl font-black text-slate-900 tracking-tight">TAP TAKE GO</h1>
             <p className="text-xs text-slate-500 mt-1 font-medium">
               Cửa Hàng Tiện Lợi Thông Minh Không Người Bán • IoT & VietQR
@@ -508,9 +505,7 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           {/* Logo & Brand */}
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center font-black text-xl shadow-md shadow-blue-500/20">
-              🛒
-            </div>
+            <BrandLogo className="w-10 h-10 rounded-2xl shadow-md shadow-blue-500/20 shrink-0" />
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-black text-slate-900 tracking-tight text-lg">TAP TAKE GO</span>

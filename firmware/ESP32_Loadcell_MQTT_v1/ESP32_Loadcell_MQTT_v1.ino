@@ -36,7 +36,7 @@ const char* WIFI_SSID     = "Minh Hien";    // <-- Tên WiFi của bạn
 const char* WIFI_PASSWORD = "Khongbiet";    // <-- Mật khẩu WiFi của bạn
 
 // Địa chỉ IP của máy tính đang chạy Backend Tap Take Go Server
-const char* MQTT_SERVER   = "192.168.1.179"; // <-- IP máy tính của bạn (cổng 1883)
+const char* MQTT_SERVER   = "192.168.1.184"; // <-- IP máy tính của bạn (cổng 1883)
 const int   MQTT_PORT     = 1883;
 const char* MQTT_TOPIC    = "store/sensor/weight";
 

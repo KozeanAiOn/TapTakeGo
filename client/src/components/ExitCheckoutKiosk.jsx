@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, formatVND, socket } from '../services/api';
+import { apiFetch, formatVND, socket, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import { 
   CheckCircle2, 
   QrCode, 
@@ -379,7 +379,8 @@ export default function ExitCheckoutKiosk() {
                 <div key={idx} className="py-3.5 flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <img 
-                      src={item.image} 
+                      src={resolveImageUrl(item.image)} 
+                      onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
                       alt={item.name} 
                       className="w-12 h-12 object-cover rounded-xl bg-slate-800 border border-slate-700 flex-shrink-0"
                     />
@@ -436,9 +437,14 @@ export default function ExitCheckoutKiosk() {
 
           {/* QR Container */}
           <div className="bg-white p-3.5 rounded-3xl shadow-2xl border-4 border-blue-500/30 animate-pulse-glow max-w-[280px]">
-            {qrInfo?.base64QR || qrInfo?.vietQrUrl ? (
+            {qrInfo?.vietQrUrl || qrInfo?.base64QR ? (
               <img
-                src={qrInfo.base64QR || qrInfo.vietQrUrl}
+                src={qrInfo.vietQrUrl || qrInfo.base64QR}
+                onError={(e) => {
+                  if (qrInfo?.base64QR && e.currentTarget.src !== qrInfo.base64QR) {
+                    e.currentTarget.src = qrInfo.base64QR;
+                  }
+                }}
                 alt="VietQR Code"
                 className="w-64 h-64 object-contain rounded-2xl"
               />

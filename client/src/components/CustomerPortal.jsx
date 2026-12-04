@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, formatVND, socket, resolveApiUrl } from '../services/api';
+import { apiFetch, formatVND, socket, resolveApiUrl, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import { 
   Smartphone, 
   ShoppingBag, 
@@ -287,7 +287,9 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
     activeCart && activeCart.total_amount > 0
       ? `https://img.vietqr.io/image/${settings?.bank_id || 'MB'}-${settings?.bank_account || '090123456789'}-compact2.png?amount=${activeCart.total_amount}&addInfo=${encodeURIComponent(activeCart.order_code || '')}&accountName=${encodeURIComponent(settings?.account_name || 'TAP TAKE GO STORE')}`
       : null;
-  const paymentQrSrc = resolvedQr?.base64QR || resolvedQr?.vietQrUrl || fallbackQrUrl;
+  // Prefer official VietQR image URL (compact2 branded card) with genuine EMVCo base64QR fallback if offline
+  const paymentQrSrc = resolvedQr?.vietQrUrl || fallbackQrUrl || resolvedQr?.base64QR;
+  const offlineQrFallback = resolvedQr?.base64QR || null;
 
   return (
     <div className="max-w-2xl mx-auto pb-12">
@@ -464,7 +466,8 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                     <div key={idx} className="py-4 first:pt-0 last:pb-0 flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3">
                         <img 
-                          src={item.image} 
+                          src={resolveImageUrl(item.image)} 
+                          onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
                           alt={item.name} 
                           className="w-14 h-14 object-cover rounded-2xl bg-slate-100 border border-slate-200 flex-shrink-0"
                         />
@@ -523,6 +526,11 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                         {paymentQrSrc ? (
                           <img
                             src={paymentQrSrc}
+                            onError={(e) => {
+                              if (offlineQrFallback && e.currentTarget.src !== offlineQrFallback) {
+                                e.currentTarget.src = offlineQrFallback;
+                              }
+                            }}
                             alt="VietQR Thanh Toán"
                             className="w-44 h-44 object-contain rounded-xl"
                           />
@@ -812,9 +820,14 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                   </p>
 
                   <div className="bg-white p-3 rounded-2xl shadow-xl border-2 border-blue-500/40">
-                    {qrInfo?.base64QR || qrInfo?.vietQrUrl ? (
+                    {paymentQrSrc ? (
                       <img 
-                        src={qrInfo.base64QR || qrInfo.vietQrUrl} 
+                        src={paymentQrSrc}
+                        onError={(e) => {
+                          if (offlineQrFallback && e.currentTarget.src !== offlineQrFallback) {
+                            e.currentTarget.src = offlineQrFallback;
+                          }
+                        }}
                         alt="VietQR" 
                         className="w-48 h-48 object-contain rounded-xl"
                       />

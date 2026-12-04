@@ -1,7 +1,50 @@
 import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import store from '../db/store.js';
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const UPLOADS_DIR = path.join(__dirname, '../../data/uploads');
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
 const router = express.Router();
+
+// Upload product image (base64 dataUrl -> saved under /api/uploads)
+router.post('/upload-image', (req, res) => {
+  try {
+    const { dataUrl } = req.body || {};
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      return res.status(400).json({ success: false, message: 'Thiếu dữ liệu ảnh tải lên (dataUrl).' });
+    }
+    const match = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (!match) {
+      return res.status(400).json({ success: false, message: 'Định dạng ảnh không hợp lệ (hỗ trợ PNG, JPG, WEBP, GIF).' });
+    }
+    const rawExt = match[1].toLowerCase();
+    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      return res.status(413).json({ success: false, message: 'Ảnh vượt quá giới hạn 5MB. Vui lòng chọn ảnh nhỏ hơn.' });
+    }
+    if (!fs.existsSync(UPLOADS_DIR)) {
+      fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    }
+    const filename = `prod_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), buffer);
+    return res.status(201).json({
+      success: true,
+      url: `/api/uploads/${filename}`,
+      message: 'Đã tải ảnh sản phẩm lên thành công!'
+    });
+  } catch (err) {
+    console.error('[Product Image Upload Error]', err);
+    return res.status(500).json({ success: false, message: 'Lỗi lưu ảnh sản phẩm: ' + err.message });
+  }
+});
 
 // List products
 router.get('/', (req, res) => {
@@ -49,7 +92,7 @@ router.post('/restore-defaults', (req, res) => {
       sku: 'BEV-AQUA-500',
       barcode: '8934567890126',
       name: 'Nước khoáng thiên nhiên Aquafina 500ml',
-      image: 'https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=400&auto=format&fit=crop&q=80',
+      image: '/product-water.svg',
       weight_per_unit: 520,
       price: 8000,
       stock: 30,
@@ -92,7 +135,7 @@ router.post('/', (req, res) => {
     sku: sku || 'SKU-' + Date.now().toString().slice(-6),
     barcode: barcode || Math.floor(1000000000000 + Math.random() * 9000000000000).toString(),
     name,
-    image: image || 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400&auto=format&fit=crop&q=80',
+    image: image || '/product-placeholder.svg',
     weight_per_unit: Number(weight_per_unit),
     price: Number(price),
     stock: Number(stock) || 0,
@@ -120,6 +163,19 @@ router.put('/:id', (req, res) => {
   };
 
   store.data.products[index] = updated;
+  // Sync updated image/name/price to any active virtual carts containing this product
+  if (Array.isArray(store.data.virtualCarts)) {
+    store.data.virtualCarts.forEach((cart) => {
+      if ((cart.status === 'Shopping' || cart.status === 'Checkout_Pending') && Array.isArray(cart.items)) {
+        cart.items.forEach((item) => {
+          if (item.product_id === updated._id) {
+            item.image = updated.image;
+            item.name = updated.name;
+          }
+        });
+      }
+    });
+  }
   store.saveData();
 
   res.json({ success: true, data: updated });

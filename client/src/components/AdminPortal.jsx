@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch, formatVND, socket } from '../services/api';
+import { apiFetch, formatVND, socket, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import { 
   LayoutDashboard, 
   Package, 
@@ -39,6 +39,8 @@ import {
   CreditCard,
   GitBranch,
   UploadCloud,
+  Upload,
+  Image as ImageIcon,
   Clock,
   DoorOpen
 } from 'lucide-react';
@@ -64,6 +66,7 @@ export default function AdminPortal() {
   const [settings, setSettings] = useState(null);
   const [activeShopperCount, setActiveShopperCount] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
   // Physical Shelves & 3x3 Slot Management State
@@ -1037,6 +1040,60 @@ export default function AdminPortal() {
     }
   };
 
+  const handleUploadImageFile = async (file, onSuccess) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      alert('Vui lòng chọn file hình ảnh hợp lệ (JPG, PNG, WEBP, GIF).');
+      return;
+    }
+    setUploadingImage(true);
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Không thể đọc file ảnh'));
+        reader.onload = () => {
+          const img = new window.Image();
+          img.onerror = () => resolve(reader.result);
+          img.onload = () => {
+            const maxDim = 640;
+            let { width, height } = img;
+            if (width > maxDim || height > maxDim) {
+              if (width >= height) {
+                height = Math.round((height * maxDim) / width);
+                width = maxDim;
+              } else {
+                width = Math.round((width * maxDim) / height);
+                height = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, width, height);
+            const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+            resolve(canvas.toDataURL(outMime, 0.86));
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+
+      const res = await apiFetch('/products/upload-image', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl, filename: file.name })
+      });
+      if (res?.url) {
+        onSuccess(res.url);
+        showNotice('Đã tải ảnh sản phẩm lên thành công!');
+      }
+    } catch (err) {
+      alert(err.message || 'Lỗi tải ảnh sản phẩm');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
   const openSlotConfigModal = (slotNumber, existingSlot = null) => {
     const shelfId = existingSlot?.shelf_id || selectedShelfId || 'SHELF_01';
     const shelfObj = physicalShelves.find((ps) => ps.id === shelfId);
@@ -1049,19 +1106,25 @@ export default function AdminPortal() {
     const initialTotalWeight = liveReading
       ? liveReading.weight
       : (existingSlot ? (existingSlot.current_total_weight ?? 0) : defaultUnitWeight);
+    const initialProdId = existingSlot
+      ? (existingSlot.product_id || existingSlot.product?._id || '')
+      : (defaultProduct?._id || '');
+    const matchedProd = products.find((p) => p._id === initialProdId) || existingSlot?.product || defaultProduct;
 
     setSlotModalData({
       shelf_id: shelfId,
       shelf_name: shelfObj?.name || shelfId,
       slot_number: slotNumber,
       slot_id: defaultSlotId,
-      product_id: existingSlot ? (existingSlot.product_id || existingSlot.product?._id || '') : (defaultProduct?._id || ''),
+      product_id: initialProdId,
+      product_image: matchedProd?.image || '',
       expected_unit_weight: defaultUnitWeight,
       current_total_weight: initialTotalWeight,
       isCustomProduct: existingSlot ? false : !defaultProduct,
       customProdName: '',
       customProdWeight: '48',
       customProdPrice: '15000',
+      customProdImage: '',
       isExisting: Boolean(existingSlot)
     });
   };
@@ -1094,8 +1157,10 @@ export default function AdminPortal() {
         payload.product_id = '__NEW_CUSTOM_PRODUCT__';
         payload.product_name = slotModalData.customProdName;
         payload.product_price = Number(slotModalData.customProdPrice) || 15000;
+        payload.product_image = slotModalData.customProdImage || '';
       } else {
         payload.product_id = slotModalData.product_id;
+        payload.product_image = slotModalData.product_image ?? '';
       }
 
       const res = await apiFetch('/shelves/configure-slot', {
@@ -1551,14 +1616,52 @@ export default function AdminPortal() {
               </div>
 
               <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Link ảnh sản phẩm</label>
-                <input
-                  type="text"
-                  value={productForm.image}
-                  onChange={(e) => setProductForm({ ...productForm, image: e.target.value })}
-                  placeholder="https://images.unsplash.com/..."
-                  className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none"
-                />
+                <label className="text-xs font-bold text-slate-700 block mb-1">Ảnh sản phẩm (Link URL hoặc Tải từ máy)</label>
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src={resolveImageUrl(productForm.image)}
+                    onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
+                    alt="Xem trước sản phẩm"
+                    className="w-11 h-11 object-cover rounded-xl bg-slate-100 border border-slate-200 shrink-0"
+                  />
+                  <div className="flex-1 space-y-1.5 min-w-0">
+                    <input
+                      type="text"
+                      value={productForm.image}
+                      onChange={(e) => setProductForm({ ...productForm, image: e.target.value })}
+                      placeholder="https://... hoặc tải ảnh từ máy"
+                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold cursor-pointer transition">
+                        <Upload className="w-3 h-3" />
+                        {uploadingImage ? 'Đang tải...' : 'Tải ảnh từ máy'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={uploadingImage}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              handleUploadImageFile(file, (url) => setProductForm((prev) => ({ ...prev, image: url })));
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {productForm.image && (
+                        <button
+                          type="button"
+                          onClick={() => setProductForm({ ...productForm, image: '' })}
+                          className="px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                        >
+                          Xóa ảnh
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div className="pt-2 flex gap-2">
@@ -1614,7 +1717,12 @@ export default function AdminPortal() {
                   {products.map((p) => (
                     <tr key={p._id} className="hover:bg-slate-50 transition">
                       <td className="p-3 flex items-center gap-3">
-                        <img src={p.image} alt={p.name} className="w-10 h-10 object-cover rounded-lg bg-slate-100 border" />
+                        <img
+                          src={resolveImageUrl(p.image)}
+                          onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
+                          alt={p.name}
+                          className="w-10 h-10 object-cover rounded-lg bg-slate-100 border"
+                        />
                         <div>
                           <p className="font-bold text-slate-900 text-sm">{p.name}</p>
                           <span className="text-[10px] text-slate-400">{p.category}</span>
@@ -1921,9 +2029,10 @@ export default function AdminPortal() {
                             <div className="flex items-start gap-3 my-3">
                               {prodImage ? (
                                 <img
-                                  src={prodImage}
+                                  src={resolveImageUrl(prodImage)}
+                                  onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
                                   alt={prodName}
-                                  className="w-14 h-14 object-cover rounded-2xl border border-slate-100 shadow-sm shrink-0"
+                                  className="w-14 h-14 object-cover rounded-2xl border border-slate-100 shadow-sm shrink-0 bg-slate-50"
                                 />
                               ) : (
                                 <div className="w-14 h-14 bg-gradient-to-br from-blue-50 to-indigo-100 text-blue-600 rounded-2xl flex items-center justify-center font-bold text-xl shrink-0 border border-blue-200/60 shadow-sm">
@@ -2307,7 +2416,10 @@ export default function AdminPortal() {
                 className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-mono focus:outline-none"
               />
               <p className="text-[11px] text-slate-400 mt-1">
-                Địa chỉ Webhook cấu hình trên SePay: <code className="bg-slate-100 px-1 py-0.5 rounded text-blue-600 font-bold">http://&lt;domain_hoặc_ngrok&gt;/api/webhook/payment</code>
+                Địa chỉ Webhook cấu hình trên SePay:{' '}
+                <code className="bg-slate-100 px-1.5 py-0.5 rounded text-blue-600 font-bold break-all">
+                  {(typeof window !== 'undefined' ? window.location.origin : 'https://taptakego.tail9f43b5.ts.net')}/api/webhook/payment
+                </code>
               </p>
             </div>
 
@@ -4103,7 +4215,7 @@ export default function AdminPortal() {
                 </div>
 
                 {!slotModalData.isCustomProduct ? (
-                  <div>
+                  <div className="space-y-3">
                     {products.length > 0 ? (
                       <select
                         value={slotModalData.product_id}
@@ -4113,6 +4225,7 @@ export default function AdminPortal() {
                           setSlotModalData({
                             ...slotModalData,
                             product_id: val,
+                            product_image: prod ? (prod.image || '') : '',
                             expected_unit_weight: prod ? prod.weight_per_unit : slotModalData.expected_unit_weight,
                             current_total_weight: prod ? prod.weight_per_unit : slotModalData.current_total_weight
                           });
@@ -4136,6 +4249,65 @@ export default function AdminPortal() {
                         >
                           Khôi phục mẫu
                         </button>
+                      </div>
+                    )}
+
+                    {/* Chỉnh sửa ảnh sản phẩm ngay khi cấu hình kệ */}
+                    {slotModalData.product_id && (
+                      <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+                        <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5">
+                          <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                          Ảnh sản phẩm hiển thị trên kệ &amp; giỏ hàng
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={resolveImageUrl(slotModalData.product_image)}
+                            onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
+                            alt="Ảnh sản phẩm"
+                            className="w-14 h-14 object-cover rounded-2xl border border-slate-200 bg-white shadow-sm shrink-0"
+                          />
+                          <div className="flex-1 space-y-1.5 min-w-0">
+                            <input
+                              type="text"
+                              value={slotModalData.product_image || ''}
+                              onChange={(e) =>
+                                setSlotModalData({ ...slotModalData, product_image: e.target.value })
+                              }
+                              placeholder="Dán link ảnh https://... hoặc bấm Tải ảnh"
+                              className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 bg-white"
+                            />
+                            <div className="flex items-center gap-2">
+                              <label className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold cursor-pointer transition">
+                                <Upload className="w-3 h-3" />
+                                {uploadingImage ? 'Đang tải...' : 'Tải ảnh từ máy'}
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  disabled={uploadingImage}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) {
+                                      handleUploadImageFile(file, (url) =>
+                                        setSlotModalData((prev) => (prev ? { ...prev, product_image: url } : prev))
+                                      );
+                                    }
+                                    e.target.value = '';
+                                  }}
+                                />
+                              </label>
+                              {slotModalData.product_image && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSlotModalData({ ...slotModalData, product_image: '' })}
+                                  className="px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                                >
+                                  Dùng ảnh mặc định
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -4195,6 +4367,62 @@ export default function AdminPortal() {
                           placeholder="15000"
                           className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 font-mono font-bold focus:outline-none bg-white"
                         />
+                      </div>
+                    </div>
+                    {/* Ảnh sản phẩm tùy chỉnh */}
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1 mb-1">
+                        <ImageIcon className="w-3.5 h-3.5 text-blue-600" />
+                        Ảnh sản phẩm (Link URL hoặc Tải từ máy)
+                      </label>
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={resolveImageUrl(slotModalData.customProdImage)}
+                          onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
+                          alt="Xem trước"
+                          className="w-12 h-12 object-cover rounded-xl border border-blue-200 bg-white shrink-0"
+                        />
+                        <div className="flex-1 space-y-1.5 min-w-0">
+                          <input
+                            type="text"
+                            value={slotModalData.customProdImage || ''}
+                            onChange={(e) =>
+                              setSlotModalData({ ...slotModalData, customProdImage: e.target.value })
+                            }
+                            placeholder="https://... hoặc tải ảnh từ máy"
+                            className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 focus:outline-none bg-white"
+                          />
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold cursor-pointer transition">
+                              <Upload className="w-3 h-3" />
+                              {uploadingImage ? 'Đang tải...' : 'Tải ảnh từ máy'}
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                disabled={uploadingImage}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  if (file) {
+                                    handleUploadImageFile(file, (url) =>
+                                      setSlotModalData((prev) => (prev ? { ...prev, customProdImage: url } : prev))
+                                    );
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            {slotModalData.customProdImage && (
+                              <button
+                                type="button"
+                                onClick={() => setSlotModalData({ ...slotModalData, customProdImage: '' })}
+                                className="px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                              >
+                                Xóa ảnh
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>

@@ -79,6 +79,21 @@ export async function apiFetch(endpoint, options = {}) {
   return data;
 }
 
+export const PRODUCT_PLACEHOLDER_IMAGE = '/product-placeholder.svg';
+
+export function resolveImageUrl(src) {
+  if (!src || typeof src !== 'string') return PRODUCT_PLACEHOLDER_IMAGE;
+  const trimmed = src.trim();
+  if (!trimmed) return PRODUCT_PLACEHOLDER_IMAGE;
+  if (/^(https?:\/\/|data:image\/|blob:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/api/')) return resolveApiUrl(trimmed);
+  if (trimmed.startsWith('/')) {
+    const base = getServerUrl();
+    return base ? `${base}${trimmed}` : trimmed;
+  }
+  return trimmed;
+}
+
 export function formatVND(amount) {
   return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount || 0);
 }

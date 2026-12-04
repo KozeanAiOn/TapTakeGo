@@ -29,6 +29,9 @@ session_logs/
 _inspection_tap_take_go/
 */_inspection_tap_take_go/
 
+# Uploaded product images (runtime data, preserved on Pi)
+server/data/uploads/
+
 # Scratch & temporary inspection files
 scratch_inspect.py
 doc_paragraphs.txt

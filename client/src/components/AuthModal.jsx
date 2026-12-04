@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { apiFetch } from '../services/api';
+import BrandLogo from './BrandLogo';
 import { User, Lock, Phone, CreditCard, X, Shield, Sparkles, CheckCircle2 } from 'lucide-react';
 
 export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
@@ -93,9 +94,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
 
         {/* Modal Header */}
         <div className="p-6 pb-4 border-b border-slate-100 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center mx-auto mb-2 text-xl font-black shadow-md shadow-blue-500/20">
-            🛒
-          </div>
+          <BrandLogo className="w-12 h-12 mx-auto mb-2 rounded-2xl shadow-md shadow-blue-500/20" />
           <h2 className="text-xl font-black text-slate-900">Tài Khoản Tap Take Go</h2>
           <p className="text-xs text-slate-500">Đăng nhập tài khoản Quản lý hoặc tạo tài khoản Khách hàng</p>
         </div>

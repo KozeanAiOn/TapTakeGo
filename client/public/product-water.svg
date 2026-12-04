@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="none">
+  <defs>
+    <linearGradient id="wBg" x1="0" y1="0" x2="200" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+    <linearGradient id="wBottle" x1="70" y1="45" x2="130" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="50%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#60A5FA"/>
+    </linearGradient>
+  </defs>
+  <rect width="200" height="200" rx="28" fill="url(#wBg)"/>
+  <rect x="86" y="24" width="28" height="14" rx="4" fill="#1D4ED8"/>
+  <path d="M89 38 H111 L115 52 C122 57 126 65 126 75 V158 C126 167 119 174 110 174 H90 C81 174 74 167 74 158 V75 C74 65 78 57 85 52 L89 38 Z" fill="url(#wBottle)" stroke="#2563EB" stroke-width="4"/>
+  <rect x="76" y="92" width="48" height="36" rx="4" fill="#1D4ED8"/>
+  <path d="M84 112 Q92 104 100 112 T116 112" stroke="#93C5FD" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="100" cy="70" r="5" fill="#FFFFFF" fill-opacity="0.8"/>
+  <path d="M86 64 V152" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="4" stroke-linecap="round"/>
+</svg>

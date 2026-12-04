@@ -67,7 +67,7 @@ const initialData = {
       sku: 'BEV-AQUA-500',
       barcode: '8934567890126',
       name: 'Nước khoáng thiên nhiên Aquafina 500ml',
-      image: 'https://images.unsplash.com/photo-1548839140-29a749e1bc4e?w=400&auto=format&fit=crop&q=80',
+      image: '/product-water.svg',
       weight_per_unit: 520, // gram
       price: 8000,
       stock: 30,
@@ -212,6 +212,18 @@ class Store {
           }
           usedSlotNumbers.add(slot.slot_number);
         });
+
+        // Auto-repair legacy broken image URLs and mojibake product names on load
+        if (Array.isArray(parsed.products)) {
+          parsed.products.forEach((p) => {
+            if (p.image && p.image.includes('photo-1548839140-29a749e1bc4e')) {
+              p.image = '/product-water.svg';
+            }
+            if (typeof p.name === 'string' && /V\?t m\?u/i.test(p.name)) {
+              p.name = 'Vật mẫu cân 48g';
+            }
+          });
+        }
 
         this.saveData(parsed);
         return parsed;

@@ -139,6 +139,8 @@ router.post('/configure-slot', (req, res) => {
     product_id,
     product_name,
     product_price,
+    product_image,
+    image,
     expected_unit_weight,
     current_total_weight
   } = req.body;
@@ -153,6 +155,9 @@ router.post('/configure-slot', (req, res) => {
   let unitWeight = Number(expected_unit_weight) || 48;
   let finalProductId = product_id;
 
+  const resolvedImageInput = product_image !== undefined ? product_image : image;
+  const cleanedImage = typeof resolvedImageInput === 'string' ? resolvedImageInput.trim() : undefined;
+
   // Handle automatic product creation if custom product or direct name given
   if (!finalProductId || finalProductId === '__NEW_CUSTOM_PRODUCT__' || (product_name && product_name.trim())) {
     const prodName = (product_name && product_name.trim()) || `Sản phẩm mẫu ${cleanSlotId}`;
@@ -163,13 +168,15 @@ router.post('/configure-slot', (req, res) => {
         sku: 'SKU-' + Date.now().toString().slice(-6),
         barcode: Math.floor(1000000000000 + Math.random() * 9000000000000).toString(),
         name: prodName,
-        image: 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400&auto=format&fit=crop&q=80',
+        image: cleanedImage || '/product-placeholder.svg',
         weight_per_unit: unitWeight,
         price: Number(product_price) || 15000,
         stock: 20,
         category: 'Mặt hàng tùy chọn'
       };
       store.data.products.unshift(existingProd);
+    } else if (cleanedImage !== undefined && cleanedImage !== '') {
+      existingProd.image = cleanedImage;
     }
     finalProductId = existingProd._id;
   }
@@ -196,8 +203,25 @@ router.post('/configure-slot', (req, res) => {
   }
 
   let product = store.data.products.find((p) => p._id === finalProductId);
-  if (product && unitWeight > 0 && product.weight_per_unit !== unitWeight) {
-    product.weight_per_unit = unitWeight;
+  if (product) {
+    if (unitWeight > 0 && product.weight_per_unit !== unitWeight) {
+      product.weight_per_unit = unitWeight;
+    }
+    if (cleanedImage !== undefined) {
+      product.image = cleanedImage || '/product-placeholder.svg';
+      // Sync updated product image to active virtual carts so Customer UI reflects it immediately
+      if (Array.isArray(store.data.virtualCarts)) {
+        store.data.virtualCarts.forEach((cart) => {
+          if ((cart.status === 'Shopping' || cart.status === 'Checkout_Pending') && Array.isArray(cart.items)) {
+            cart.items.forEach((item) => {
+              if (item.product_id === product._id) {
+                item.image = product.image;
+              }
+            });
+          }
+        });
+      }
+    }
   }
 
   const totalWeight = current_total_weight !== undefined && current_total_weight !== ''
