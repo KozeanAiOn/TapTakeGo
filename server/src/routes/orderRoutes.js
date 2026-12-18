@@ -1,5 +1,6 @@
 import express from 'express';
 import store from '../db/store.js';
+import { emitRealtime } from '../services/cartService.js';
 
 const router = express.Router();
 
@@ -13,6 +14,28 @@ router.get('/:id', (req, res) => {
   const order = store.data.orders.find((o) => o._id === req.params.id || o.order_code === req.params.id);
   if (!order) return res.status(404).json({ success: false, message: 'Không tìm thấy hóa đơn' });
   res.json({ success: true, data: order });
+});
+
+// Clear all orders or orders for a specific customer
+router.delete('/', (req, res) => {
+  const userId = req.query.user_id || req.body?.user_id || null;
+  const beforeCount = (store.data.orders || []).length;
+  if (userId) {
+    store.data.orders = (store.data.orders || []).filter((o) => o.user_id !== userId);
+  } else {
+    store.data.orders = [];
+  }
+  const removedCount = beforeCount - store.data.orders.length;
+  store.saveData();
+  emitRealtime('orders_cleared', { user_id: userId });
+  emitRealtime('users_status_updated');
+  res.json({
+    success: true,
+    removed: removedCount,
+    message: userId
+      ? `Đã xóa ${removedCount} hóa đơn của khách hàng`
+      : `Đã xóa toàn bộ ${removedCount} đơn hàng / lịch sử thanh toán`
+  });
 });
 
 // Admin Refund / Cancel order

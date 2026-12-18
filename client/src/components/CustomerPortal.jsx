@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, formatVND, socket, resolveApiUrl, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
+import { apiFetch, formatVND, socket, resolveApiUrl, resolveImageUrl, getStaticVietQrUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import { 
   Smartphone, 
   ShoppingBag, 
@@ -36,6 +36,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
   // Dedicated Checkout Window states for THIS customer
   const [showCheckoutModal, setShowCheckoutModal] = useState(false);
   const [qrInfo, setQrInfo] = useState(null);
+  const [staticQrInfo, setStaticQrInfo] = useState(null);
   const [settings, setSettings] = useState(null);
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [paymentSuccessOrder, setPaymentSuccessOrder] = useState(null);
@@ -144,26 +145,48 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
     const onUsersUpdated = () => {
       if (currentUser) loadCustomerData(currentUser);
     };
+    const onOrdersCleared = (payload) => {
+      if (!payload?.user_id || payload.user_id === currentUser?._id) {
+        setOrders([]);
+      }
+    };
 
     socket.on('cart_updated', onCartUpdated);
     socket.on('customer_at_gate', onCustomerAtGate);
     socket.on('payment_success', onPaymentSuccess);
     socket.on('users_status_updated', onUsersUpdated);
+    socket.on('orders_cleared', onOrdersCleared);
 
     return () => {
       socket.off('cart_updated', onCartUpdated);
       socket.off('customer_at_gate', onCustomerAtGate);
       socket.off('payment_success', onPaymentSuccess);
       socket.off('users_status_updated', onUsersUpdated);
+      socket.off('orders_cleared', onOrdersCleared);
     };
   }, [currentUser?._id, user]);
 
   const fetchSettings = async () => {
     try {
-      const res = await apiFetch('/settings');
+      const [res, qrRes] = await Promise.all([
+        apiFetch('/settings'),
+        apiFetch('/settings/static-qr').catch(() => null)
+      ]);
       if (res.data) setSettings(res.data);
+      if (qrRes?.data) setStaticQrInfo(qrRes.data);
     } catch (err) {
       console.warn(err);
+    }
+  };
+
+  const handleClearCustomerOrders = async () => {
+    if (!currentUser || orders.length === 0) return;
+    if (!window.confirm(`Xóa toàn bộ ${orders.length} hóa đơn trong lịch sử thanh toán của bạn?`)) return;
+    try {
+      await apiFetch(`/orders?user_id=${encodeURIComponent(currentUser._id)}`, { method: 'DELETE' });
+      setOrders([]);
+    } catch (err) {
+      alert(err.message || 'Không thể xóa lịch sử hóa đơn');
     }
   };
 
@@ -298,6 +321,10 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
   const paymentQrSrc = resolvedQr?.vietQrUrl || fallbackQrUrl || resolvedQr?.base64QR;
   const offlineQrFallback = resolvedQr?.base64QR || null;
 
+  // Normal bank QR when there is no active order / bill
+  const staticQrSrc = staticQrInfo?.vietQrUrl || getStaticVietQrUrl(settings) || staticQrInfo?.base64QR;
+  const staticQrFallback = staticQrInfo?.base64QR || null;
+
   return (
     <div className="max-w-2xl mx-auto pb-12">
       {/* Compact Customer Profile Card */}
@@ -416,16 +443,66 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           </div>
 
           {!activeCart || !activeCart.items || activeCart.items.length === 0 ? (
-            <div className="bg-white rounded-3xl p-10 text-center border border-slate-200/80 shadow-sm">
-              <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl mx-auto flex items-center justify-center mb-4">
-                <ShoppingBag className="w-8 h-8" />
+            <div className="space-y-4">
+              <div className="bg-white rounded-3xl p-8 text-center border border-slate-200/80 shadow-sm">
+                <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-2xl mx-auto flex items-center justify-center mb-4">
+                  <ShoppingBag className="w-8 h-8" />
+                </div>
+                <h4 className="text-base font-bold text-slate-900 mb-1">Giỏ hàng của bạn đang trống</h4>
+                <p className="text-slate-500 text-xs max-w-xs mx-auto">
+                  {isInStore
+                    ? 'Nhấc sản phẩm trên kệ để tự động thêm vào giỏ và tạo mã VietQR.'
+                    : 'Quẹt thẻ RFID tại cổng vào để bắt đầu mua sắm.'}
+                </p>
               </div>
-              <h4 className="text-base font-bold text-slate-900 mb-1">Giỏ hàng của bạn đang trống</h4>
-              <p className="text-slate-500 text-xs max-w-xs mx-auto">
-                {isInStore
-                  ? 'Nhấc sản phẩm trên kệ để tự động thêm vào giỏ và tạo mã VietQR.'
-                  : 'Quẹt thẻ RFID tại cổng vào để bắt đầu mua sắm.'}
-              </p>
+
+              {/* STATIC NORMAL BANK QR WHEN NO ORDER EXISTS YET */}
+              <div className="bg-white rounded-3xl p-6 border border-slate-200 shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-semibold mb-1">
+                      <QrCode className="w-3.5 h-3.5" /> Mã QR Chuyển Khoản
+                    </span>
+                    <h4 className="text-sm font-bold text-slate-900">Mã QR ngân hàng cửa hàng (Chưa có đơn hàng)</h4>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
+                  <div className="sm:col-span-5 flex justify-center">
+                    <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                      <img
+                        src={staticQrSrc}
+                        onError={(e) => {
+                          if (staticQrFallback && e.currentTarget.src !== staticQrFallback) {
+                            e.currentTarget.src = staticQrFallback;
+                          }
+                        }}
+                        alt="Mã QR ngân hàng cửa hàng"
+                        className="w-44 h-44 object-contain rounded-xl"
+                      />
+                    </div>
+                  </div>
+                  <div className="sm:col-span-7 space-y-2 text-xs">
+                    <div className="bg-slate-50 rounded-2xl p-3.5 space-y-1.5 border border-slate-200">
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Ngân hàng:</span>
+                        <span className="font-bold text-slate-900">{settings?.bank_id || 'MB'}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Số tài khoản:</span>
+                        <span className="font-mono font-bold text-slate-900">{settings?.bank_account || '090123456789'}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-500">Chủ tài khoản:</span>
+                        <span className="font-bold text-slate-900">{settings?.account_name || 'TAP TAKE GO STORE'}</span>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Khi bạn lấy sản phẩm, hệ thống sẽ tự động chuyển sang mã VietQR kèm đúng số tiền theo hóa đơn.
+                    </p>
+                  </div>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="space-y-4">
@@ -567,12 +644,22 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
         <div className="space-y-4">
           <div className="flex items-center justify-between px-1">
             <h3 className="font-bold text-slate-900 text-base">Lịch sử hóa đơn ({orders.length})</h3>
-            <button
-              onClick={() => currentUser && loadCustomerData(currentUser)}
-              className="text-xs text-blue-600 font-bold hover:underline"
-            >
-              Làm mới
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => currentUser && loadCustomerData(currentUser)}
+                className="text-xs text-blue-600 font-bold hover:underline flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+              </button>
+              <button
+                onClick={handleClearCustomerOrders}
+                disabled={orders.length === 0}
+                className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-600 text-xs font-bold flex items-center gap-1 transition"
+                title="Xóa lịch sử hóa đơn"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Xóa
+              </button>
+            </div>
           </div>
 
           {orders.length === 0 ? (

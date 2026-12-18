@@ -75,7 +75,9 @@ export function buildVietQrEmvPayload({ bankId, bankAccount, amount, content }) 
     : (BANK_BIN_MAP[normalizedBank] || '970422');
   const cleanAccount = String(bankAccount || '').trim();
   const numericAmount = Math.max(0, Math.round(Number(amount) || 0));
-  const cleanContent = sanitizeAsciiMemo(content || 'TAP TAKE GO');
+  const cleanContent = content !== undefined && content !== null
+    ? sanitizeAsciiMemo(content)
+    : (numericAmount > 0 ? 'TAP TAKE GO' : '');
 
   const beneficiary = tlv('00', bankBin) + tlv('01', cleanAccount);
   const merchantAccountInfo =
@@ -107,12 +109,16 @@ export function buildVietQrEmvPayload({ bankId, bankAccount, amount, content }) 
  */
 export async function generateVietQR({ bankId, bankAccount, accountName, amount, content }) {
   const numericAmount = Math.max(0, Math.round(Number(amount) || 0));
-  const memo = content || 'TAP TAKE GO';
+  const memo = content !== undefined && content !== null
+    ? String(content)
+    : (numericAmount > 0 ? 'TAP TAKE GO' : '');
   const sanitizedContent = encodeURIComponent(memo);
   const sanitizedAccountName = encodeURIComponent(accountName || '');
 
-  // Official VietQR QuickLink PNG URL
-  const vietQrUrl = `https://img.vietqr.io/image/${bankId}-${bankAccount}-compact2.png?amount=${numericAmount}&addInfo=${sanitizedContent}&accountName=${sanitizedAccountName}`;
+  // Official VietQR QuickLink PNG URL: bill-specific when amount > 0, static bank QR otherwise
+  const vietQrUrl = numericAmount > 0
+    ? `https://img.vietqr.io/image/${bankId}-${bankAccount}-compact2.png?amount=${numericAmount}&addInfo=${sanitizedContent}&accountName=${sanitizedAccountName}`
+    : `https://img.vietqr.io/image/${bankId}-${bankAccount}-compact2.png?accountName=${sanitizedAccountName}`;
 
   // Genuine EMVCo NAPAS 247 VietQR payload string (scannable by all Vietnamese banking apps offline)
   const qrString = buildVietQrEmvPayload({

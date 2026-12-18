@@ -33,7 +33,6 @@ import {
   Camera,
   Video,
   SlidersHorizontal,
-  Zap,
   CheckCircle2,
   Activity,
   Wifi,
@@ -109,7 +108,6 @@ export default function AdminPortal() {
   const [editCustomerPhone, setEditCustomerPhone] = useState('');
   const [editCardUid, setEditCardUid] = useState('');
   const [newCardForm, setNewCardForm] = useState({ name: '', uid: '', phone_number: '', note: '' });
-  const [testUidInput, setTestUidInput] = useState('4F BC 4B 41');
   const [gateSearchQuery, setGateSearchQuery] = useState('');
   const rfidPortRef = useRef(null);
   const rfidReaderRef = useRef(null);
@@ -211,6 +209,8 @@ export default function AdminPortal() {
       }
     };
     const onPaymentSuccess = () => { fetchOrders(); fetchCustomers(); };
+    const onOrdersCleared = () => { fetchOrders(); fetchCustomers(); };
+    const onGateEventsCleared = () => { fetchGateState(); };
     const onCartUpdated = () => { fetchActiveShoppers(); fetchCustomers(); };
     const onUsersUpdated = () => { fetchCustomers(); fetchActiveShoppers(); };
     const onGateScan = (payload) => {
@@ -249,6 +249,8 @@ export default function AdminPortal() {
     socket.on('shelf_updated', onShelfUpdated);
     socket.on('sensor_reading', onSensorReading);
     socket.on('payment_success', onPaymentSuccess);
+    socket.on('orders_cleared', onOrdersCleared);
+    socket.on('gate_events_cleared', onGateEventsCleared);
     socket.on('cart_updated', onCartUpdated);
     socket.on('users_status_updated', onUsersUpdated);
     socket.on('gate_scan_event', onGateScan);
@@ -259,6 +261,8 @@ export default function AdminPortal() {
       socket.off('shelf_updated', onShelfUpdated);
       socket.off('sensor_reading', onSensorReading);
       socket.off('payment_success', onPaymentSuccess);
+      socket.off('orders_cleared', onOrdersCleared);
+      socket.off('gate_events_cleared', onGateEventsCleared);
       socket.off('cart_updated', onCartUpdated);
       socket.off('users_status_updated', onUsersUpdated);
       socket.off('gate_scan_event', onGateScan);
@@ -715,6 +719,31 @@ export default function AdminPortal() {
       await apiFetch(`/auth/users/${userId}`, { method: 'DELETE' });
       showNotice(`Đã xóa tài khoản ${userName}`);
       fetchCustomers();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleClearOrders = async () => {
+    if (orders.length === 0) return;
+    if (!window.confirm(`Xóa toàn bộ ${orders.length} dòng trong bảng đơn hàng / lịch sử thanh toán?`)) return;
+    try {
+      const res = await apiFetch('/orders', { method: 'DELETE' });
+      setOrders([]);
+      showNotice(res.message || 'Đã xóa toàn bộ lịch sử thanh toán');
+      fetchCustomers();
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleClearGateEvents = async () => {
+    if (!gateData.events || gateData.events.length === 0) return;
+    if (!window.confirm(`Xóa toàn bộ ${gateData.events.length} dòng nhật ký quẹt thẻ?`)) return;
+    try {
+      const res = await apiFetch('/gate/events', { method: 'DELETE' });
+      showNotice(res.message || 'Đã xóa nhật ký quẹt thẻ');
+      fetchGateState();
     } catch (err) {
       alert(err.message);
     }
@@ -2292,12 +2321,22 @@ export default function AdminPortal() {
         <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-bold text-slate-900 text-base">Đơn hàng ({orders.length})</h3>
-            <button
-              onClick={fetchOrders}
-              className="text-xs text-blue-600 hover:underline flex items-center gap-1 font-bold"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Làm mới
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={fetchOrders}
+                className="text-xs text-blue-600 hover:underline flex items-center gap-1 font-bold"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+              </button>
+              <button
+                onClick={handleClearOrders}
+                disabled={orders.length === 0}
+                className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-600 text-xs font-bold flex items-center gap-1 transition"
+                title="Xóa toàn bộ lịch sử thanh toán"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Xóa
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -2957,71 +2996,6 @@ export default function AdminPortal() {
             </div>
           </div>
 
-          {/* Quick Test Card Tap Bar */}
-          <div className="bg-slate-900 text-white p-5 rounded-3xl shadow-sm space-y-4">
-            <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <Zap className="w-6 h-6 text-amber-400" />
-                <div>
-                  <h4 className="font-bold text-sm">Thử Nghiệm Quét Thẻ Nhanh</h4>
-                  <p className="text-xs text-slate-400">Chọn một thẻ đã đăng ký hoặc bấm nhanh thẻ C001-C005 bên dưới để mô phỏng lượt chạm thẻ RFID.</p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 w-full md:w-auto">
-                <select
-                  value={testUidInput}
-                  onChange={(e) => setTestUidInput(e.target.value)}
-                  className="bg-slate-800 border border-slate-700 text-white px-3 py-2 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-blue-500"
-                >
-                  {gateData.customers?.map((c) => (
-                    <option key={c.id} value={c.uid}>
-                      {c.name} ({c.uid}) {c.is_in_store ? '• [Đang Ở Trong]' : '• [Bên Ngoài]'}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  onClick={() => handleScanCard(testUidInput, 'DEMO')}
-                  className="px-4 py-2 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-600 hover:to-indigo-700 text-white rounded-xl text-xs font-bold transition shadow"
-                >
-                  Quét Thẻ Này
-                </button>
-              </div>
-            </div>
-
-            {/* Quick Registered Customer Card Buttons */}
-            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800">
-              <span className="text-xs font-bold text-slate-400">Chạm Nhanh Khách Đã Đăng Ký:</span>
-              {(!gateData.customers || gateData.customers.length === 0) ? (
-                <span className="text-xs text-slate-400 italic">
-                  Chưa có khách hàng nào — hãy tạo tài khoản khách ở mục Khách Hàng (kèm mã thẻ RFID).
-                </span>
-              ) : (
-                gateData.customers.map((card) => {
-                  const isInside = Boolean(card.is_in_store);
-                  return (
-                    <button
-                      key={card.id}
-                      onClick={() => handleScanCard(card.uid, 'ADMIN_MANUAL')}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                        isInside
-                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow'
-                          : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
-                      }`}
-                      title={`Thẻ ${card.uid} — ${isInside ? 'Nhấn để quét RA' : 'Nhấn để quét VÀO'}`}
-                    >
-                      <span className={`w-2 h-2 rounded-full ${isInside ? 'bg-white animate-pulse' : 'bg-slate-500'}`}></span>
-                      <span>{card.name}</span>
-                      <span className="text-[10px] font-mono opacity-75">({card.uid})</span>
-                      <span className="text-[10px] opacity-90">{isInside ? '[Ở TRONG]' : '[Ở NGOÀI]'}</span>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
           {/* 2-Column Grid: Left (Last Scan & Events) | Right (Customer Cards Directory) */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Left 5 Cols: Last Scan & Real-time Log */}
@@ -3107,7 +3081,7 @@ export default function AdminPortal() {
                   <div className="text-center py-10 text-slate-400 text-xs">
                     <Radio className="w-10 h-10 mx-auto mb-2 text-blue-400 opacity-60 animate-pulse" />
                     <p className="font-bold text-slate-600 text-sm">Chưa có lượt quét thẻ nào</p>
-                    <p className="mt-1">Đưa thẻ RC522 vào đầu đọc hoặc nhấn các nút thẻ nhanh bên trên để thử nghiệm.</p>
+                    <p className="mt-1">Đưa thẻ RFID vào đầu đọc để ghi nhận lượt vào/ra.</p>
                   </div>
                 )}
               </div>
@@ -3118,9 +3092,19 @@ export default function AdminPortal() {
                   <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
                     Nhật Ký Quẹt Thẻ ({gateData.events?.length || 0})
                   </h3>
-                  <button onClick={fetchGateState} className="text-xs text-blue-600 font-bold hover:underline">
-                    Làm mới
-                  </button>
+                  <div className="flex items-center gap-3">
+                    <button onClick={fetchGateState} className="text-xs text-blue-600 font-bold hover:underline flex items-center gap-1">
+                      <RefreshCw className="w-3.5 h-3.5" /> Làm mới
+                    </button>
+                    <button
+                      onClick={handleClearGateEvents}
+                      disabled={!gateData.events || gateData.events.length === 0}
+                      className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-600 text-xs font-bold flex items-center gap-1 transition"
+                      title="Xóa nhật ký quẹt thẻ"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Xóa
+                    </button>
+                  </div>
                 </div>
 
                 <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">

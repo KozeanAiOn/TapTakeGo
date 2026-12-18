@@ -604,6 +604,42 @@ await runCase('IT-21', 'Two-step RFID registration check-uid & card-to-account l
   return 'check-uid verified; DE AD BE EF linked & immediately accepted at gate';
 });
 
+await runCase('IT-22', 'Static QR when no order & clear payment/gate history tables', async () => {
+  seedDatasetBaseline();
+
+  // 1) Static QR omits bill amount and carries EMVCo static flag 000201010211
+  const qrRes = await api('GET', '/api/settings/static-qr');
+  assert.equal(qrRes.status, 200);
+  assert.equal(qrRes.data.success, true);
+  assert.equal(qrRes.data.data.amount, 0);
+  assert.ok(qrRes.data.data.qrString.startsWith('000201010211'), 'Static QR must use 01=11 static indicator');
+  assert.ok(!qrRes.data.data.vietQrUrl.includes('amount='), 'Static VietQR URL must not embed bill amount');
+  assert.ok(qrRes.data.data.base64QR.startsWith('data:image/png;base64,'));
+
+  // 2) Clear customer-specific orders vs all orders, and clear gate events
+  store.data.orders.push(
+    { _id: 'ord_1', user_id: 'usr_a', order_code: 'TTG202612189991', total_amount: 15000, items: [], payment_status: 'Completed', created_at: new Date().toISOString() },
+    { _id: 'ord_2', user_id: 'usr_b', order_code: 'TTG202612189992', total_amount: 16000, items: [], payment_status: 'Completed', created_at: new Date().toISOString() }
+  );
+  store.data.gateEvents.push({ id: 'EV_TEST', uid: '4F BC 4B 41', mode: 'ENTRY', result: 'GRANTED', time: new Date().toISOString() });
+  store.saveData();
+
+  const delUserA = await api('DELETE', '/api/orders?user_id=usr_a');
+  assert.equal(delUserA.status, 200);
+  assert.equal(store.data.orders.length, 1);
+  assert.equal(store.data.orders[0].user_id, 'usr_b');
+
+  const delAllOrders = await api('DELETE', '/api/orders');
+  assert.equal(delAllOrders.status, 200);
+  assert.equal(store.data.orders.length, 0);
+
+  const delEvents = await api('DELETE', '/api/gate/events');
+  assert.equal(delEvents.status, 200);
+  assert.equal(store.data.gateEvents.length, 0);
+
+  return 'Static QR 01=11 verified; user-scoped & full order/event clears verified';
+});
+
 // Summary & clean shutdown
 await new Promise((resolve) => server.close(resolve));
 fs.rmSync(tmpDir, { recursive: true, force: true });

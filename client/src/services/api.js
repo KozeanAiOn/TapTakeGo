@@ -94,6 +94,13 @@ export function resolveImageUrl(src) {
   return trimmed;
 }
 
+export function getStaticVietQrUrl(settings) {
+  const bankId = settings?.bank_id || 'MB';
+  const bankAccount = settings?.bank_account || '090123456789';
+  const accountName = encodeURIComponent(settings?.account_name || 'TAP TAKE GO STORE');
+  return `https://img.vietqr.io/image/${bankId}-${bankAccount}-compact2.png?accountName=${accountName}`;
+}
+
 export function formatVND(amount) {
   return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(amount || 0);
 }

@@ -4,6 +4,7 @@ import { exec } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import store from '../db/store.js';
+import { generateVietQR } from '../services/qrService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +24,23 @@ router.get('/qr-image', async (req, res) => {
     res.type('image/png').send(pngBuffer);
   } catch (e) {
     res.status(500).send(e.message);
+  }
+});
+
+// Generate static bank VietQR (used when no active order/bill exists)
+router.get('/static-qr', async (req, res) => {
+  try {
+    const s = store.data.settings || {};
+    const qr = await generateVietQR({
+      bankId: s.bank_id || 'MB',
+      bankAccount: s.bank_account || '090123456789',
+      accountName: s.account_name || 'TAP TAKE GO STORE',
+      amount: 0,
+      content: ''
+    });
+    res.json({ success: true, data: qr });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 

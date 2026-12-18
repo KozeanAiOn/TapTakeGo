@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, formatVND, socket, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
+import { apiFetch, formatVND, socket, resolveImageUrl, getStaticVietQrUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import { 
   CheckCircle2, 
   QrCode, 
@@ -20,6 +20,7 @@ export default function ExitCheckoutKiosk() {
   const [gateOpen, setGateOpen] = useState(false);
   const [countdown, setCountdown] = useState(5);
   const [settings, setSettings] = useState(null);
+  const [staticQrInfo, setStaticQrInfo] = useState(null);
   const [loading, setLoading] = useState(false);
 
   // Directly derive QR info from activeCart.vietQR without separate state or extra API calls
@@ -169,10 +170,14 @@ export default function ExitCheckoutKiosk() {
 
   const fetchInitialData = async () => {
     try {
-      const setRes = await apiFetch('/settings');
+      const [setRes, qrRes, cartsRes] = await Promise.all([
+        apiFetch('/settings'),
+        apiFetch('/settings/static-qr').catch(() => null),
+        apiFetch('/cart/active-carts')
+      ]);
       if (setRes.data) setSettings(setRes.data);
+      if (qrRes?.data) setStaticQrInfo(qrRes.data);
 
-      const cartsRes = await apiFetch('/cart/active-carts');
       const carts = cartsRes.data || [];
       setAllActiveCarts(carts);
 
@@ -270,18 +275,45 @@ export default function ExitCheckoutKiosk() {
     );
   }
 
-  // STANDBY SCREEN (NO ACTIVE CART AT GATE)
+  // STANDBY SCREEN (NO ACTIVE CART AT GATE -> SHOW NORMAL STATIC BANK QR)
   if (!activeCart || !activeCart.items || activeCart.items.length === 0) {
+    const standbyQrSrc = staticQrInfo?.vietQrUrl || getStaticVietQrUrl(settings) || staticQrInfo?.base64QR;
+    const standbyQrFallback = staticQrInfo?.base64QR || null;
+
     return (
-      <div className="min-h-[82vh] bg-slate-900/90 rounded-3xl p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl">
-        <div className="w-20 h-20 bg-blue-500/10 text-blue-400 rounded-2xl flex items-center justify-center mb-5 border border-blue-500/20">
-          <QrCode className="w-10 h-10" />
+      <div className="min-h-[82vh] bg-slate-900/90 rounded-3xl p-6 sm:p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl">
+        <div className="bg-white p-3 rounded-3xl shadow-2xl border-4 border-blue-500/20 mb-5">
+          <img
+            src={standbyQrSrc}
+            onError={(e) => {
+              if (standbyQrFallback && e.currentTarget.src !== standbyQrFallback) {
+                e.currentTarget.src = standbyQrFallback;
+              }
+            }}
+            alt="Mã QR ngân hàng cửa hàng"
+            className="w-56 h-56 object-contain rounded-2xl"
+          />
         </div>
 
-        <h2 className="text-2xl sm:text-3xl font-extrabold mb-2">Sẵn sàng thanh toán</h2>
-        <p className="text-slate-400 max-w-sm text-sm mb-7">
-          Quẹt thẻ tại cổng ra để hiển thị hóa đơn và mã VietQR.
+        <h2 className="text-2xl sm:text-3xl font-extrabold mb-1.5">Sẵn sàng thanh toán</h2>
+        <p className="text-slate-400 max-w-md text-sm mb-4">
+          Hiện chưa có đơn hàng — hiển thị mã QR chuyển khoản bình thường. Khi có đơn hàng, mã QR sẽ tự cập nhật đúng số tiền theo hóa đơn.
         </p>
+
+        <div className="bg-slate-950/80 border border-slate-800 rounded-2xl px-5 py-3 text-xs space-y-1 mb-6 w-full max-w-xs text-left">
+          <div className="flex justify-between">
+            <span className="text-slate-400">Ngân hàng:</span>
+            <span className="font-bold text-white">{settings?.bank_id || 'MB'}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-400">Số tài khoản:</span>
+            <span className="font-mono font-bold text-white">{settings?.bank_account || '090123456789'}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-400">Chủ tài khoản:</span>
+            <span className="font-semibold text-white">{settings?.account_name || 'TAP TAKE GO STORE'}</span>
+          </div>
+        </div>
 
         <button
           onClick={fetchInitialData}

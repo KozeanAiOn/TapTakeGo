@@ -151,7 +151,16 @@ router.post('/reset-cooldown', (req, res) => {
   return res.json({ ok: true, message: uid ? `Đã đặt lại bộ đếm cho ${uid}` : 'Đã xóa bộ đếm toàn bộ thẻ' });
 });
 
-// 7. Export visits CSV
+// 7. Clear RFID scan event log history
+router.delete('/events', (req, res) => {
+  const count = (store.data.gateEvents || []).length;
+  store.data.gateEvents = [];
+  store.saveData();
+  emitRealtime('gate_events_cleared');
+  return res.json({ ok: true, removed: count, message: `Đã xóa ${count} dòng nhật ký quẹt thẻ` });
+});
+
+// 8. Export visits CSV
 router.get('/export.csv', (req, res) => {
   try {
     const visits = store.data.gateVisits || [];
