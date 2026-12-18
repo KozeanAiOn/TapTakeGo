@@ -468,7 +468,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
-                  <div className="sm:col-span-5 flex justify-center">
+                  <div className="sm:col-span-6 flex justify-center">
                     <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200">
                       <img
                         src={staticQrSrc}
@@ -478,11 +478,11 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                           }
                         }}
                         alt="Mã QR ngân hàng cửa hàng"
-                        className="w-44 h-44 object-contain rounded-xl"
+                        className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl"
                       />
                     </div>
                   </div>
-                  <div className="sm:col-span-7 space-y-2 text-xs">
+                  <div className="sm:col-span-6 space-y-2 text-xs">
                     <div className="bg-slate-50 rounded-2xl p-3.5 space-y-1.5 border border-slate-200">
                       <div className="flex justify-between">
                         <span className="text-slate-500">Ngân hàng:</span>
@@ -581,7 +581,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
-                    <div className="sm:col-span-5 flex justify-center">
+                    <div className="sm:col-span-6 flex justify-center">
                       <div className="bg-white p-3 rounded-2xl shadow-lg">
                         {paymentQrSrc ? (
                           <img
@@ -592,17 +592,17 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                               }
                             }}
                             alt="VietQR Thanh Toán"
-                            className="w-44 h-44 object-contain rounded-xl"
+                            className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-xl"
                           />
                         ) : (
-                          <div className="w-44 h-44 bg-slate-100 text-slate-500 text-xs flex items-center justify-center rounded-xl">
+                          <div className="w-56 h-56 sm:w-64 sm:h-64 bg-slate-100 text-slate-500 text-xs flex items-center justify-center rounded-xl">
                             Đang tạo mã QR...
                           </div>
                         )}
                       </div>
                     </div>
 
-                    <div className="sm:col-span-7 space-y-2.5 text-xs">
+                    <div className="sm:col-span-6 space-y-2.5 text-xs">
                       <div className="bg-white/10 rounded-2xl p-3.5 space-y-1.5 border border-white/10">
                         <div className="flex justify-between">
                           <span className="text-blue-200">Ngân hàng:</span>
@@ -829,7 +829,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
             </div>
           ) : (
             /* ACTIVE CHECKOUT & VIETQR MODAL */
-            <div className="bg-slate-900 rounded-3xl max-w-2xl w-full border border-slate-700 shadow-2xl text-white overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="bg-slate-900 rounded-3xl max-w-3xl w-full border border-slate-700 shadow-2xl text-white overflow-hidden flex flex-col max-h-[90vh]">
               {/* Modal Top Header */}
               <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
                 <div className="flex items-center gap-2.5">
@@ -852,44 +852,15 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                 </button>
               </div>
 
-              {/* Modal Content: Left Bill, Right VietQR */}
-              <div className="p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-12 gap-6">
-                {/* Left Column: Bill details */}
-                <div className="md:col-span-6 bg-slate-950/50 p-4 rounded-2xl border border-slate-800 flex flex-col justify-between">
-                  <div>
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
-                      <ShoppingBag className="w-4 h-4 text-blue-400" />
-                      Chi tiết giỏ của {currentUser?.name}
-                    </h4>
-
-                    <div className="divide-y divide-slate-800 max-h-48 overflow-y-auto pr-1">
-                      {activeCart?.items?.map((item, idx) => (
-                        <div key={idx} className="py-2.5 flex justify-between items-center text-xs">
-                          <div>
-                            <p className="font-bold text-slate-200">{item.name}</p>
-                            <span className="text-[11px] text-slate-400 font-mono">
-                              {formatVND(item.price)} x {item.quantity}
-                            </span>
-                          </div>
-                          <span className="font-mono font-bold text-blue-400">{formatVND(item.subtotal)}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-800 mt-4 flex justify-between items-center">
-                    <span className="text-xs uppercase text-slate-400 font-semibold">Cần Chuyển:</span>
-                    <span className="text-2xl font-black text-amber-400 font-mono">{formatVND(activeCart?.total_amount || 0)}</span>
-                  </div>
-                </div>
-
-                {/* Right Column: Dynamic VietQR */}
+              {/* Modal Content: Left VietQR, Right Bill */}
+              <div className="p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+                {/* Left Column: Dynamic VietQR */}
                 <div className="md:col-span-6 flex flex-col items-center justify-center text-center">
                   <p className="text-xs text-blue-300 font-bold mb-2 flex items-center gap-1">
                     <QrCode className="w-4 h-4 text-blue-400" /> QUÉT VIETQR BẰNG APP NGÂN HÀNG
                   </p>
 
-                  <div className="bg-white p-3 rounded-2xl shadow-xl border-2 border-blue-500/40">
+                  <div className="bg-white p-3.5 rounded-2xl shadow-xl border-2 border-blue-500/40">
                     {paymentQrSrc ? (
                       <img 
                         src={paymentQrSrc}
@@ -899,10 +870,10 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                           }
                         }}
                         alt="VietQR" 
-                        className="w-48 h-48 object-contain rounded-xl"
+                        className="w-60 h-60 sm:w-64 sm:h-64 object-contain rounded-xl"
                       />
                     ) : (
-                      <div className="w-48 h-48 bg-slate-100 flex items-center justify-center text-slate-400 text-xs">
+                      <div className="w-60 h-60 sm:w-64 sm:h-64 bg-slate-100 flex items-center justify-center text-slate-400 text-xs rounded-xl">
                         Đang tạo mã QR...
                       </div>
                     )}
@@ -922,6 +893,35 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                       <span className="text-slate-400">Nội dung CK:</span>
                       <span className="font-mono font-bold text-amber-300 bg-amber-950/60 px-1.5 rounded">{activeCart?.order_code}</span>
                     </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Bill details */}
+                <div className="md:col-span-6 bg-slate-950/50 p-4 rounded-2xl border border-slate-800 flex flex-col justify-between h-full">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
+                      <ShoppingBag className="w-4 h-4 text-blue-400" />
+                      Chi tiết giỏ của {currentUser?.name}
+                    </h4>
+
+                    <div className="divide-y divide-slate-800 max-h-60 overflow-y-auto pr-1">
+                      {activeCart?.items?.map((item, idx) => (
+                        <div key={idx} className="py-2.5 flex justify-between items-center text-xs">
+                          <div>
+                            <p className="font-bold text-slate-200">{item.name}</p>
+                            <span className="text-[11px] text-slate-400 font-mono">
+                              {formatVND(item.price)} x {item.quantity}
+                            </span>
+                          </div>
+                          <span className="font-mono font-bold text-blue-400">{formatVND(item.subtotal)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-800 mt-4 flex justify-between items-center">
+                    <span className="text-xs uppercase text-slate-400 font-semibold">Cần Chuyển:</span>
+                    <span className="text-2xl font-black text-amber-400 font-mono">{formatVND(activeCart?.total_amount || 0)}</span>
                   </div>
                 </div>
               </div>

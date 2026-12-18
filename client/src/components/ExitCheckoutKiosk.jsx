@@ -282,7 +282,7 @@ export default function ExitCheckoutKiosk() {
 
     return (
       <div className="min-h-[82vh] bg-slate-900/90 rounded-3xl p-6 sm:p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl">
-        <div className="bg-white p-3 rounded-3xl shadow-2xl border-4 border-blue-500/20 mb-5">
+        <div className="bg-white p-4 rounded-3xl shadow-2xl border-4 border-blue-500/20 mb-5">
           <img
             src={standbyQrSrc}
             onError={(e) => {
@@ -291,7 +291,7 @@ export default function ExitCheckoutKiosk() {
               }
             }}
             alt="Mã QR ngân hàng cửa hàng"
-            className="w-56 h-56 object-contain rounded-2xl"
+            className="w-72 h-72 sm:w-80 sm:h-80 md:w-96 md:h-96 object-contain rounded-2xl"
           />
         </div>
 
@@ -385,9 +385,70 @@ export default function ExitCheckoutKiosk() {
         )}
       </div>
 
-      {/* Main Grid: Left Receipt, Right VietQR */}
+      {/* Main Grid: Left VietQR, Right Receipt */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 my-6 flex-1 items-center">
-        {/* Left Column: Itemized Cart Details */}
+        {/* Left Column: Dynamic VietQR Display */}
+        <div className="lg:col-span-5 bg-gradient-to-b from-blue-950/40 to-slate-900 rounded-3xl p-6 border-2 border-blue-500/40 shadow-2xl flex flex-col items-center justify-center text-center relative">
+          <div className="absolute top-4 right-4">
+            <span className="flex h-3 w-3 relative">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+            </span>
+          </div>
+
+          <h3 className="text-sm font-bold text-blue-300 mb-3 flex items-center gap-1.5">
+            <QrCode className="w-4 h-4 text-blue-400" />
+            Quét VietQR để thanh toán
+          </h3>
+
+          {/* QR Container */}
+          <div className="bg-white p-4 rounded-3xl shadow-2xl border-4 border-blue-500/30 animate-pulse-glow">
+            {qrInfo?.vietQrUrl || qrInfo?.base64QR ? (
+              <img
+                src={qrInfo.vietQrUrl || qrInfo.base64QR}
+                onError={(e) => {
+                  if (qrInfo?.base64QR && e.currentTarget.src !== qrInfo.base64QR) {
+                    e.currentTarget.src = qrInfo.base64QR;
+                  }
+                }}
+                alt="VietQR Code"
+                className="w-72 h-72 sm:w-80 sm:h-80 lg:w-[340px] lg:h-[340px] object-contain rounded-2xl"
+              />
+            ) : (
+              <div className="w-72 h-72 sm:w-80 sm:h-80 bg-slate-100 flex items-center justify-center text-slate-400 text-sm rounded-2xl">
+                Đang tạo mã QR...
+              </div>
+            )}
+          </div>
+
+          {/* Bank Transfer Details */}
+          <div className="mt-4 w-full bg-slate-950/80 rounded-2xl p-3 border border-slate-800 text-xs text-left space-y-1">
+            <div className="flex justify-between">
+              <span className="text-slate-400">Ngân hàng:</span>
+              <span className="font-bold text-white">{settings?.bank_id || 'MB'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Số tài khoản:</span>
+              <span className="font-mono font-bold text-white">{settings?.bank_account || '090123456789'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Chủ tài khoản:</span>
+              <span className="font-semibold text-white">{settings?.account_name || 'TAP TAKE GO STORE'}</span>
+            </div>
+            <div className="flex justify-between border-t border-slate-800/80 pt-1">
+              <span className="text-slate-400">Nội dung CK:</span>
+              <span className="font-mono font-bold text-amber-300 bg-amber-950/50 px-1.5 rounded">{activeCart.order_code}</span>
+            </div>
+          </div>
+
+          {/* Real-time status badge */}
+          <div className="mt-4 flex items-center gap-2 text-xs text-emerald-400 font-semibold bg-emerald-950/40 border border-emerald-900/60 px-3.5 py-1.5 rounded-full">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+            Đang lắng nghe Webhook ngân hàng SePay...
+          </div>
+        </div>
+
+        {/* Right Column: Itemized Cart Details (Bill) */}
         <div className="lg:col-span-7 bg-slate-900/80 rounded-3xl p-6 border border-slate-800 backdrop-blur-md shadow-inner flex flex-col justify-between h-full">
           <div>
             <div className="flex items-center justify-between mb-4">
@@ -400,7 +461,7 @@ export default function ExitCheckoutKiosk() {
               </span>
             </div>
 
-            <div className="divide-y divide-slate-800/80 max-h-80 overflow-y-auto pr-2">
+            <div className="divide-y divide-slate-800/80 max-h-96 overflow-y-auto pr-2">
               {activeCart.items.map((item, idx) => (
                 <div key={idx} className="py-3.5 flex items-center justify-between">
                   <div className="flex items-center gap-3">
@@ -441,67 +502,6 @@ export default function ExitCheckoutKiosk() {
                 VietQR Chuyển Khoản 24/7
               </span>
             </div>
-          </div>
-        </div>
-
-        {/* Right Column: Dynamic VietQR Display */}
-        <div className="lg:col-span-5 bg-gradient-to-b from-blue-950/40 to-slate-900 rounded-3xl p-6 border-2 border-blue-500/40 shadow-2xl flex flex-col items-center justify-center text-center relative">
-          <div className="absolute top-4 right-4">
-            <span className="flex h-3 w-3 relative">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
-            </span>
-          </div>
-
-          <h3 className="text-sm font-bold text-blue-300 mb-3 flex items-center gap-1.5">
-            <QrCode className="w-4 h-4 text-blue-400" />
-            Quét VietQR để thanh toán
-          </h3>
-
-          {/* QR Container */}
-          <div className="bg-white p-3.5 rounded-3xl shadow-2xl border-4 border-blue-500/30 animate-pulse-glow max-w-[280px]">
-            {qrInfo?.vietQrUrl || qrInfo?.base64QR ? (
-              <img
-                src={qrInfo.vietQrUrl || qrInfo.base64QR}
-                onError={(e) => {
-                  if (qrInfo?.base64QR && e.currentTarget.src !== qrInfo.base64QR) {
-                    e.currentTarget.src = qrInfo.base64QR;
-                  }
-                }}
-                alt="VietQR Code"
-                className="w-64 h-64 object-contain rounded-2xl"
-              />
-            ) : (
-              <div className="w-64 h-64 bg-slate-100 flex items-center justify-center text-slate-400 text-sm">
-                Đang tạo mã QR...
-              </div>
-            )}
-          </div>
-
-          {/* Bank Transfer Details */}
-          <div className="mt-4 w-full bg-slate-950/80 rounded-2xl p-3 border border-slate-800 text-xs text-left space-y-1">
-            <div className="flex justify-between">
-              <span className="text-slate-400">Ngân hàng:</span>
-              <span className="font-bold text-white">{settings?.bank_id || 'MB'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Số tài khoản:</span>
-              <span className="font-mono font-bold text-white">{settings?.bank_account || '090123456789'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-400">Chủ tài khoản:</span>
-              <span className="font-semibold text-white">{settings?.account_name || 'TAP TAKE GO STORE'}</span>
-            </div>
-            <div className="flex justify-between border-t border-slate-800/80 pt-1">
-              <span className="text-slate-400">Nội dung CK:</span>
-              <span className="font-mono font-bold text-amber-300 bg-amber-950/50 px-1.5 rounded">{activeCart.order_code}</span>
-            </div>
-          </div>
-
-          {/* Real-time status badge */}
-          <div className="mt-4 flex items-center gap-2 text-xs text-emerald-400 font-semibold bg-emerald-950/40 border border-emerald-900/60 px-3.5 py-1.5 rounded-full">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-            Đang lắng nghe Webhook ngân hàng SePay...
           </div>
         </div>
       </div>
