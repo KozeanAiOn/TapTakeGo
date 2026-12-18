@@ -315,7 +315,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
   const resolvedQr = activeCart?.vietQR || qrInfo;
   const fallbackQrUrl =
     activeCart && activeCart.total_amount > 0
-      ? `https://img.vietqr.io/image/${settings?.bank_id || 'MB'}-${settings?.bank_account || '090123456789'}-compact2.png?amount=${activeCart.total_amount}&addInfo=${encodeURIComponent(activeCart.order_code || '')}&accountName=${encodeURIComponent(settings?.account_name || 'TAP TAKE GO STORE')}`
+      ? `https://img.vietqr.io/image/${settings?.bank_id || 'MB'}-${settings?.bank_account || '090123456789'}-qr_only.png?amount=${activeCart.total_amount}&addInfo=${encodeURIComponent(activeCart.order_code || '')}&accountName=${encodeURIComponent(settings?.account_name || 'TAP TAKE GO STORE')}`
       : null;
   // Prefer official VietQR image URL (compact2 branded card) with genuine EMVCo base64QR fallback if offline
   const paymentQrSrc = resolvedQr?.vietQrUrl || fallbackQrUrl || resolvedQr?.base64QR;
@@ -469,7 +469,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
 
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
                   <div className="sm:col-span-6 flex justify-center">
-                    <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                    <div className="bg-white p-1.5 rounded-2xl border border-slate-200">
                       <img
                         src={staticQrSrc}
                         onError={(e) => {
@@ -582,7 +582,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
 
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
                     <div className="sm:col-span-6 flex justify-center">
-                      <div className="bg-white p-3 rounded-2xl shadow-lg">
+                      <div className="bg-white p-1.5 rounded-2xl shadow-lg">
                         {paymentQrSrc ? (
                           <img
                             src={paymentQrSrc}
@@ -860,7 +860,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                     <QrCode className="w-4 h-4 text-blue-400" /> QUÉT VIETQR BẰNG APP NGÂN HÀNG
                   </p>
 
-                  <div className="bg-white p-3.5 rounded-2xl shadow-xl border-2 border-blue-500/40">
+                  <div className="bg-white p-1.5 rounded-2xl shadow-xl border-2 border-blue-500/40">
                     {paymentQrSrc ? (
                       <img 
                         src={paymentQrSrc}

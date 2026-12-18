@@ -282,7 +282,7 @@ export default function ExitCheckoutKiosk() {
 
     return (
       <div className="min-h-[82vh] bg-slate-900/90 rounded-3xl p-6 sm:p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl">
-        <div className="bg-white p-4 rounded-3xl shadow-2xl border-4 border-blue-500/20 mb-5">
+        <div className="bg-white p-1.5 rounded-2xl shadow-2xl border-2 border-blue-500/20 mb-5">
           <img
             src={standbyQrSrc}
             onError={(e) => {
@@ -291,7 +291,7 @@ export default function ExitCheckoutKiosk() {
               }
             }}
             alt="Mã QR ngân hàng cửa hàng"
-            className="w-72 h-72 sm:w-80 sm:h-80 md:w-96 md:h-96 object-contain rounded-2xl"
+            className="w-72 h-72 sm:w-80 sm:h-80 md:w-96 md:h-96 object-contain rounded-xl"
           />
         </div>
 
@@ -402,7 +402,7 @@ export default function ExitCheckoutKiosk() {
           </h3>
 
           {/* QR Container */}
-          <div className="bg-white p-4 rounded-3xl shadow-2xl border-4 border-blue-500/30 animate-pulse-glow">
+          <div className="bg-white p-1.5 rounded-2xl shadow-2xl border-2 border-blue-500/30 animate-pulse-glow">
             {qrInfo?.vietQrUrl || qrInfo?.base64QR ? (
               <img
                 src={qrInfo.vietQrUrl || qrInfo.base64QR}
@@ -412,7 +412,7 @@ export default function ExitCheckoutKiosk() {
                   }
                 }}
                 alt="VietQR Code"
-                className="w-72 h-72 sm:w-80 sm:h-80 lg:w-[340px] lg:h-[340px] object-contain rounded-2xl"
+                className="w-72 h-72 sm:w-80 sm:h-80 lg:w-[340px] lg:h-[340px] object-contain rounded-xl"
               />
             ) : (
               <div className="w-72 h-72 sm:w-80 sm:h-80 bg-slate-100 flex items-center justify-center text-slate-400 text-sm rounded-2xl">

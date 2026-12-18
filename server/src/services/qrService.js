@@ -115,10 +115,10 @@ export async function generateVietQR({ bankId, bankAccount, accountName, amount,
   const sanitizedContent = encodeURIComponent(memo);
   const sanitizedAccountName = encodeURIComponent(accountName || '');
 
-  // Official VietQR QuickLink PNG URL: bill-specific when amount > 0, static bank QR otherwise
+  // Official VietQR QuickLink PNG URL: pure square QR (minimal margin), bill-specific when amount > 0
   const vietQrUrl = numericAmount > 0
-    ? `https://img.vietqr.io/image/${bankId}-${bankAccount}-compact2.png?amount=${numericAmount}&addInfo=${sanitizedContent}&accountName=${sanitizedAccountName}`
-    : `https://img.vietqr.io/image/${bankId}-${bankAccount}-compact2.png?accountName=${sanitizedAccountName}`;
+    ? `https://img.vietqr.io/image/${bankId}-${bankAccount}-qr_only.png?amount=${numericAmount}&addInfo=${sanitizedContent}&accountName=${sanitizedAccountName}`
+    : `https://img.vietqr.io/image/${bankId}-${bankAccount}-qr_only.png?accountName=${sanitizedAccountName}`;
 
   // Genuine EMVCo NAPAS 247 VietQR payload string (scannable by all Vietnamese banking apps offline)
   const qrString = buildVietQrEmvPayload({
@@ -132,8 +132,8 @@ export async function generateVietQR({ bankId, bankAccount, accountName, amount,
   try {
     base64QR = await QRCode.toDataURL(qrString, {
       errorCorrectionLevel: 'M',
-      margin: 2,
-      width: 320,
+      margin: 1,
+      width: 384,
       color: {
         dark: '#0f172a',
         light: '#ffffff'
