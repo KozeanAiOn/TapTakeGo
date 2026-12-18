@@ -54,6 +54,18 @@
   }
 }
 
+/* Native <dialog> modal scroll containment (Modern Web Guidance) */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(4px);
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

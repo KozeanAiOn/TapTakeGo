@@ -558,6 +558,52 @@ await runCase('IT-20', 'Visit A->B isolation & 100 consecutive unique invoice ID
   return `A(${invA.data.cart.order_code}) != B(${invB.data.cart.order_code}); 100/100 unique HTTP IDs; SePay webhook matched`;
 });
 
+await runCase('IT-21', 'Two-step RFID registration check-uid & card-to-account linking', async () => {
+  seedDatasetBaseline();
+
+  // 1) Already-assigned card returns available: false
+  const usedCheck = await api('POST', '/api/gate/check-uid', { uid: '4fbc4b41' });
+  assert.equal(usedCheck.status, 200);
+  assert.equal(usedCheck.data.uid, '4F BC 4B 41');
+  assert.equal(usedCheck.data.available, false);
+  assert.equal(usedCheck.data.assignedTo, 'Khách Hàng A');
+
+  // 2) New unregistered card returns available: true
+  const freeCheck = await api('POST', '/api/gate/check-uid', { uid: 'DE AD BE EF' });
+  assert.equal(freeCheck.status, 200);
+  assert.equal(freeCheck.data.uid, 'DE AD BE EF');
+  assert.equal(freeCheck.data.available, true);
+
+  // 3) Register new account linked to DE AD BE EF
+  const regRes = await api('POST', '/api/auth/register', {
+    name: 'Khách Mới RFID',
+    phone_number: '0988776655',
+    password: '123',
+    rfid_card_id: 'deadbeef'
+  });
+  assert.equal(regRes.status, 201);
+  assert.equal(regRes.data.success, true);
+  assert.equal(regRes.data.user.rfid_card_id, 'DE AD BE EF');
+
+  // 4) Duplicate registration with same RFID rejects with 409
+  const dupRes = await api('POST', '/api/auth/register', {
+    name: 'Khách Trùng Thẻ',
+    phone_number: '0988776699',
+    password: '123',
+    rfid_card_id: 'DE AD BE EF'
+  });
+  assert.equal(dupRes.status, 409);
+
+  // 5) Newly linked card works immediately at entry gate
+  const gateEntry = await api('POST', '/api/gate/scan', { uid: 'DE AD BE EF', source: 'RFID' });
+  assert.equal(gateEntry.status, 200);
+  assert.equal(gateEntry.data.ok, true);
+  assert.equal(gateEntry.data.mode, 'ENTRY');
+  assert.equal(gateEntry.data.user.name, 'Khách Mới RFID');
+
+  return 'check-uid verified; DE AD BE EF linked & immediately accepted at gate';
+});
+
 // Summary & clean shutdown
 await new Promise((resolve) => server.close(resolve));
 fs.rmSync(tmpDir, { recursive: true, force: true });

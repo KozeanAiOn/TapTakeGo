@@ -1,17 +1,9 @@
 import express from 'express';
 import store from '../db/store.js';
 import { handleCustomerEntry, emitRealtime } from '../services/cartService.js';
+import { normalizeUID, resetCooldown } from '../services/gateService.js';
 
 const router = express.Router();
-
-function normalizeRfidUid(value) {
-  if (typeof value !== 'string') return '';
-  const clean = value.toUpperCase().replace(/[\s:\-_]/g, '');
-  if (/^[0-9A-F]{8,20}$/.test(clean) && clean.length % 2 === 0) {
-    return clean.match(/../g).join(' ');
-  }
-  return value.trim().toUpperCase();
-}
 
 // Helper to sanitize user object (don't leak plain password in lists)
 function sanitizeUser(user) {
@@ -20,55 +12,69 @@ function sanitizeUser(user) {
   return safeUser;
 }
 
-// 1. REGISTER NEW CUSTOMER
-router.post('/register', (req, res) => {
-  const { name, phone_number, password, rfid_card_id } = req.body;
-
+/**
+ * Shared user creation helper for both self-registration and admin creation.
+ * Links normalized RFID UID if supplied and clears any stale gate cooldown on it.
+ */
+function createAccountRecord({ name, phone_number, password, rfid_card_id, role = 'customer' }) {
   if (!phone_number || !name || !password) {
-    return res.status(400).json({ success: false, message: 'Vui lòng nhập đầy đủ: Họ tên, Số điện thoại và Mật khẩu' });
+    return { status: 400, body: { success: false, message: 'Vui lòng nhập đầy đủ: Họ tên, Số điện thoại và Mật khẩu' } };
   }
 
-  const cleanPhone = phone_number.trim();
+  const cleanPhone = String(phone_number).trim();
   const existing = store.data.users.find(
     (u) => u.phone_number === cleanPhone || u.username === cleanPhone
   );
-
   if (existing) {
-    return res.status(400).json({ success: false, message: 'Số điện thoại này đã được đăng ký tài khoản trước đó' });
+    return { status: 400, body: { success: false, message: 'Số điện thoại / tài khoản này đã được đăng ký trước đó' } };
   }
 
-  // Normalize UID if provided, else generate unique RFID Card ID
-  const normInputRfid = rfid_card_id ? normalizeRfidUid(String(rfid_card_id)) : '';
+  const normInputRfid = rfid_card_id ? normalizeUID(String(rfid_card_id)) : '';
   if (normInputRfid) {
     const uidConflict = store.data.users.find(
-      (u) => normalizeRfidUid(u.rfid_card_id) === normInputRfid
+      (u) => normalizeUID(u.rfid_card_id) === normInputRfid
     );
     if (uidConflict) {
-      return res.status(409).json({ success: false, message: `Thẻ RFID ${normInputRfid} đã được gán cho tài khoản ${uidConflict.name}` });
+      return {
+        status: 409,
+        body: { success: false, message: `Thẻ RFID ${normInputRfid} đã được gán cho tài khoản ${uidConflict.name}` }
+      };
     }
   }
-  const generatedRfid = normInputRfid || '';
 
   const newUser = {
     _id: 'usr_' + Date.now().toString(36),
-    name: name.trim(),
+    name: String(name).trim(),
     phone_number: cleanPhone,
-    password: password.trim(),
-    rfid_card_id: generatedRfid,
-    role: 'customer',
+    password: String(password).trim(),
+    rfid_card_id: normInputRfid || '',
+    role: role || 'customer',
     is_in_store: false,
     created_at: new Date().toISOString()
   };
 
   store.data.users.push(newUser);
   store.saveData();
-
+  if (normInputRfid) {
+    resetCooldown(normInputRfid);
+  }
   emitRealtime('users_status_updated');
 
+  return { status: 201, user: newUser };
+}
+
+// 1. REGISTER NEW CUSTOMER
+router.post('/register', (req, res) => {
+  const result = createAccountRecord({ ...req.body, role: 'customer' });
+  if (result.status !== 201) {
+    return res.status(result.status).json(result.body);
+  }
   res.status(201).json({
     success: true,
-    message: 'Đăng ký tài khoản khách hàng thành công!',
-    user: sanitizeUser(newUser)
+    message: result.user.rfid_card_id
+      ? `Đăng ký tài khoản và liên kết thẻ RFID ${result.user.rfid_card_id} thành công!`
+      : 'Đăng ký tài khoản khách hàng thành công!',
+    user: sanitizeUser(result.user)
   });
 });
 
@@ -242,45 +248,17 @@ router.delete('/users/:id', (req, res) => {
 
 // Admin creates a new account directly
 router.post('/admin/create-account', (req, res) => {
-  const { name, phone_number, password, rfid_card_id, role } = req.body;
-  if (!phone_number || !name || !password) {
-    return res.status(400).json({ success: false, message: 'Vui lòng nhập đầy đủ: Tên, SĐT và Mật khẩu' });
+  const result = createAccountRecord(req.body || {});
+  if (result.status !== 201) {
+    return res.status(result.status).json(result.body);
   }
-
-  const cleanPhone = phone_number.trim();
-  const existing = store.data.users.find(
-    (u) => u.phone_number === cleanPhone || u.username === cleanPhone
-  );
-  if (existing) {
-    return res.status(400).json({ success: false, message: 'Tài khoản/SĐT này đã tồn tại' });
-  }
-
-  const normInputRfid = rfid_card_id ? normalizeRfidUid(String(rfid_card_id)) : '';
-  if (normInputRfid) {
-    const uidConflict = store.data.users.find(
-      (u) => normalizeRfidUid(u.rfid_card_id) === normInputRfid
-    );
-    if (uidConflict) {
-      return res.status(409).json({ success: false, message: `Thẻ RFID ${normInputRfid} đã được gán cho tài khoản ${uidConflict.name}` });
-    }
-  }
-  const generatedRfid = normInputRfid || '';
-  const newUser = {
-    _id: 'usr_' + Date.now().toString(36),
-    name: name.trim(),
-    phone_number: cleanPhone,
-    password: password.trim(),
-    rfid_card_id: generatedRfid,
-    role: role || 'customer',
-    is_in_store: false,
-    created_at: new Date().toISOString()
-  };
-
-  store.data.users.push(newUser);
-  store.saveData();
-  emitRealtime('users_status_updated');
-
-  res.status(201).json({ success: true, message: 'Đã tạo tài khoản mới thành công', user: newUser });
+  res.status(201).json({
+    success: true,
+    message: result.user.rfid_card_id
+      ? `Đã tạo tài khoản và liên kết thẻ ${result.user.rfid_card_id} thành công!`
+      : 'Đã tạo tài khoản mới thành công',
+    user: result.user
+  });
 });
 
 // 4. CUSTOMER PROFILE & HISTORY (FOR CUSTOMER PORTAL)

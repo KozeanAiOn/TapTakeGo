@@ -31,6 +31,28 @@ router.get('/state', (req, res) => {
   }
 });
 
+// 2b. Check if an RFID UID is available for account registration
+function checkRfidAvailability(req, res) {
+  const rawUid = req.params.uid || req.body?.uid || req.body?.rfid_card_id || '';
+  const normUid = normalizeUID(String(rawUid));
+  if (!normUid) {
+    return res.status(400).json({ ok: false, message: 'Mã UID thẻ RFID không hợp lệ' });
+  }
+  const existing = store.data.users.find(
+    (u) => normalizeUID(u.rfid_card_id) === normUid
+  );
+  return res.json({
+    ok: true,
+    uid: normUid,
+    available: !existing,
+    assignedTo: existing ? existing.name : null,
+    assignedPhone: existing ? existing.phone_number : null
+  });
+}
+
+router.get('/check-uid/:uid', checkRfidAvailability);
+router.post('/check-uid', checkRfidAvailability);
+
 // 3. Register a new RFID card / customer
 router.post('/customers', (req, res) => {
   try {

@@ -12,6 +12,7 @@ import CustomerPortal from './components/CustomerPortal';
 import ExitCheckoutKiosk from './components/ExitCheckoutKiosk';
 import AdminPortal from './components/AdminPortal';
 import BrandLogo from './components/BrandLogo';
+import RfidRegisterModal from './components/RfidRegisterModal';
 import {
   Smartphone,
   Tv,
@@ -20,7 +21,7 @@ import {
   Shield,
   LogOut,
   Lock,
-  Phone,
+  Radio,
   CheckCircle2,
   Eye,
   EyeOff
@@ -75,11 +76,7 @@ export default function App() {
   const [loginId, setLoginId] = useState('');
   const [loginPass, setLoginPass] = useState('');
   const [showLoginPass, setShowLoginPass] = useState(false);
-
-  const [regName, setRegName] = useState('');
-  const [regPhone, setRegPhone] = useState('');
-  const [regPass, setRegPass] = useState('');
-  const [showRegPass, setShowRegPass] = useState(false);
+  const [showRegisterModal, setShowRegisterModal] = useState(false);
 
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -119,34 +116,6 @@ export default function App() {
         if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
         setCurrentView(res.user.role === 'admin' ? 'admin' : 'customer');
       }, 300);
-    } catch (err) {
-      setAuthError(err.message);
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleRegisterSubmit = async (e) => {
-    e.preventDefault();
-    setAuthLoading(true);
-    setAuthError('');
-    setAuthSuccess('');
-    try {
-      const res = await apiFetch('/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: regName,
-          phone_number: regPhone,
-          password: regPass
-        })
-      });
-      setAuthSuccess('Tạo tài khoản thành công!');
-      setTimeout(() => {
-        setCurrentUser(res.user);
-        sessionStorage.setItem('ttg_user', JSON.stringify(res.user));
-        if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
-        setCurrentView('customer');
-      }, 450);
     } catch (err) {
       setAuthError(err.message);
     } finally {
@@ -332,7 +301,12 @@ export default function App() {
                 type="button"
                 role="tab"
                 aria-selected={authTab === 'register'}
-                onClick={() => { setAuthTab('register'); setAuthError(''); setAuthSuccess(''); }}
+                onClick={() => {
+                  setAuthTab('register');
+                  setAuthError('');
+                  setAuthSuccess('');
+                  setShowRegisterModal(true);
+                }}
                 className={`py-2 rounded-lg font-semibold text-xs transition-all ${
                   authTab === 'register'
                     ? 'bg-white text-slate-900 shadow-sm'
@@ -437,86 +411,25 @@ export default function App() {
                 )}
               </form>
             ) : (
-              /* REGISTER FORM */
-              <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
-                <div>
-                  <label htmlFor="reg-name" className="text-xs font-semibold text-slate-700 block mb-1.5">
-                    Họ và tên
-                  </label>
-                  <input
-                    id="reg-name"
-                    name="name"
-                    type="text"
-                    required
-                    autoComplete="name"
-                    enterKeyHint="next"
-                    value={regName}
-                    onChange={(e) => setRegName(e.target.value)}
-                    placeholder="Nguyễn Văn A"
-                    className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
-                  />
+              /* REGISTER PROMPT -> OPENS TWO-STEP RFID SCAN MODAL */
+              <div className="space-y-4 text-center py-2">
+                <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center border border-blue-100">
+                  <Radio className="w-7 h-7" />
                 </div>
-
                 <div>
-                  <label htmlFor="reg-phone" className="text-xs font-semibold text-slate-700 block mb-1.5">
-                    Số điện thoại
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="reg-phone"
-                      name="tel"
-                      type="tel"
-                      required
-                      autoComplete="tel"
-                      inputMode="tel"
-                      enterKeyHint="next"
-                      value={regPhone}
-                      onChange={(e) => setRegPhone(e.target.value)}
-                      placeholder="0912345678"
-                      className="w-full pl-10 pr-3.5 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-mono transition"
-                    />
-                  </div>
+                  <p className="text-sm font-bold text-slate-900">Đăng ký tài khoản kèm thẻ RFID</p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Quét thẻ RFID mới trước, sau đó điền họ tên, số điện thoại và mật khẩu để liên kết thẻ.
+                  </p>
                 </div>
-
-                <div>
-                  <label htmlFor="reg-password" className="text-xs font-semibold text-slate-700 block mb-1.5">
-                    Mật khẩu
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="reg-password"
-                      name="new-password"
-                      type={showRegPass ? 'text' : 'password'}
-                      required
-                      minLength={3}
-                      autoComplete="new-password"
-                      enterKeyHint="done"
-                      value={regPass}
-                      onChange={(e) => setRegPass(e.target.value)}
-                      placeholder="Tối thiểu 3 ký tự"
-                      className="w-full pl-10 pr-10 py-2.5 text-sm rounded-xl border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowRegPass((v) => !v)}
-                      aria-label={showRegPass ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 rounded-lg transition"
-                    >
-                      {showRegPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-
                 <button
-                  type="submit"
-                  disabled={authLoading}
-                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-sm font-semibold shadow-sm shadow-blue-600/20 transition active:scale-[0.99]"
+                  type="button"
+                  onClick={() => setShowRegisterModal(true)}
+                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold shadow-sm shadow-blue-600/20 transition active:scale-[0.99] inline-flex items-center justify-center gap-2"
                 >
-                  {authLoading ? 'Đang tạo tài khoản...' : 'Tạo tài khoản'}
+                  <Radio className="w-4 h-4" /> Mở cửa sổ quét thẻ RFID đăng ký
                 </button>
-              </form>
+              </div>
             )}
           </div>
 
@@ -524,6 +437,23 @@ export default function App() {
             Tap Take Go • Smart Retail
           </p>
         </main>
+        <RfidRegisterModal
+          isOpen={showRegisterModal}
+          onClose={() => {
+            setShowRegisterModal(false);
+            setAuthTab('login');
+          }}
+          onCreated={(user, msg) => {
+            setAuthSuccess(msg || 'Tạo tài khoản và liên kết thẻ RFID thành công!');
+            setCurrentUser(user);
+            sessionStorage.setItem('ttg_user', JSON.stringify(user));
+            if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(user));
+            setCurrentView('customer');
+          }}
+          endpoint="/auth/register"
+          title="Điền thông tin tài khoản"
+          subtitle="Bước 1/2: Chạm thẻ RFID mới vào đầu đọc để đăng ký tài khoản"
+        />
         {serverConfigModal}
       </div>
     );

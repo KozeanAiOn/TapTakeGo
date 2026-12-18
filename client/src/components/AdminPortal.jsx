@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch, formatVND, socket, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
+import RfidRegisterModal from './RfidRegisterModal';
 import { 
   LayoutDashboard, 
   Package, 
@@ -54,13 +55,7 @@ export default function AdminPortal() {
   const [allAccounts, setAllAccounts] = useState([]);
   const [showPasswords, setShowPasswords] = useState({});
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
-  const [newAccForm, setNewAccForm] = useState({
-    name: '',
-    phone_number: '',
-    password: '',
-    rfid_card_id: '',
-    role: 'customer'
-  });
+  const [addAccountScan, setAddAccountScan] = useState(null);
   const [selectedCustomerHistory, setSelectedCustomerHistory] = useState(null);
   const [customerDetailTab, setCustomerDetailTab] = useState('all'); // 'all' | 'visits' | 'payments' | 'complaints'
   const [settings, setSettings] = useState(null);
@@ -355,8 +350,8 @@ export default function AdminPortal() {
     setLastScannedUid(cleanUid);
     const target = rfidCaptureTargetRef.current;
     if (target === 'add_account') {
-      setNewAccForm((prev) => ({ ...prev, rfid_card_id: cleanUid }));
-      setStatusMsg(`✓ Đã tự điền mã thẻ RFID "${cleanUid}" vào form tạo tài khoản!`);
+      setAddAccountScan({ uid: cleanUid, seq: Date.now() + Math.random() });
+      setStatusMsg(`✓ Đã nhận thẻ RFID "${cleanUid}" cho đăng ký tài khoản!`);
       return;
     }
     if (target === 'edit_card') {
@@ -719,22 +714,6 @@ export default function AdminPortal() {
     try {
       await apiFetch(`/auth/users/${userId}`, { method: 'DELETE' });
       showNotice(`Đã xóa tài khoản ${userName}`);
-      fetchCustomers();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const handleCreateAccountSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      await apiFetch('/auth/admin/create-account', {
-        method: 'POST',
-        body: JSON.stringify(newAccForm)
-      });
-      showNotice(`Đã tạo tài khoản cho ${newAccForm.name}!`);
-      setShowAddAccountModal(false);
-      setNewAccForm({ name: '', phone_number: '', password: '', rfid_card_id: '', role: 'customer' });
       fetchCustomers();
     } catch (err) {
       alert(err.message);
@@ -4032,106 +4011,24 @@ export default function AdminPortal() {
             );
           })()}
 
-          {/* Modal Create New Account Directly From Admin */}
-          {showAddAccountModal && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fade-in">
-              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
-                <div className="flex items-center justify-between pb-4 border-b border-slate-200">
-                  <h3 className="font-bold text-base text-slate-900 flex items-center gap-2">
-                    <UserPlus className="w-5 h-5 text-blue-600" />
-                    Thêm Tài Khoản Người Dùng Mới
-                  </h3>
-                  <button
-                    onClick={() => setShowAddAccountModal(false)}
-                    className="p-1.5 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100"
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                <form onSubmit={handleCreateAccountSubmit} className="space-y-3 pt-4">
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Họ và tên *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newAccForm.name}
-                      onChange={(e) => setNewAccForm({ ...newAccForm, name: e.target.value })}
-                      placeholder="VD: Hoàng Tuấn Kiệt"
-                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Số điện thoại / Tên đăng nhập *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newAccForm.phone_number}
-                      onChange={(e) => setNewAccForm({ ...newAccForm, phone_number: e.target.value })}
-                      placeholder="0933445566"
-                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 block mb-1">Mật khẩu *</label>
-                    <input
-                      type="text"
-                      required
-                      value={newAccForm.password}
-                      onChange={(e) => setNewAccForm({ ...newAccForm, password: e.target.value })}
-                      placeholder="123456"
-                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:outline-none font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs font-bold text-slate-700">Mã thẻ RFID (UID của thẻ)</label>
-                      {lastScannedUid && (
-                        <button
-                          type="button"
-                          onClick={() => setNewAccForm({ ...newAccForm, rfid_card_id: lastScannedUid })}
-                          className="text-[11px] font-bold text-blue-600 hover:underline font-mono"
-                        >
-                          Dùng thẻ vừa quét ({lastScannedUid})
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="text"
-                      value={newAccForm.rfid_card_id}
-                      onChange={(e) => setNewAccForm({ ...newAccForm, rfid_card_id: e.target.value })}
-                      placeholder="Quẹt thẻ qua đầu đọc USB hoặc nhập UID (VD: 4F BC 4B 41)"
-                      className="w-full px-3.5 py-2 text-xs font-mono rounded-xl border border-slate-300 focus:outline-none focus:border-blue-500"
-                    />
-                    <p className="text-[11px] text-slate-500 mt-1">
-                      {rfidPortConnected
-                        ? '📡 Đầu đọc RFID USB đang kết nối: chạm thẻ vào đầu đọc ngay lúc này để tự động điền UID!'
-                        : '💡 Mẹo: Kết nối đầu đọc RFID USB ở tab Cổng Vào RFID trước, sau đó chạm thẻ khi mở bảng này để tự điền UID.'}
-                    </p>
-                  </div>
-
-                  <div className="pt-2 flex gap-2">
-                    <button
-                      type="submit"
-                      className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md transition"
-                    >
-                      Lưu & Cấp Thẻ
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowAddAccountModal(false)}
-                      className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-sm font-semibold hover:bg-slate-200"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                </form>
-              </div>
-            </div>
-          )}
+          <RfidRegisterModal
+            isOpen={showAddAccountModal}
+            onClose={() => {
+              setShowAddAccountModal(false);
+              setAddAccountScan(null);
+            }}
+            onCreated={(user, msg) => {
+              showNotice(msg || `Đã tạo tài khoản và liên kết thẻ RFID cho ${user?.name || ''}!`);
+              fetchCustomers();
+              fetchGateState();
+            }}
+            endpoint="/auth/admin/create-account"
+            title="Điền thông tin tài khoản mới"
+            subtitle="Bước 1/2: Chạm thẻ RFID mới vào đầu đọc để đăng ký tài khoản"
+            externalRfidConnected={rfidPortConnected}
+            onConnectExternalRfid={connectRfidSerial}
+            incomingScan={addAccountScan}
+          />
 
       {/* MODAL: CẤU HÌNH CHIẾC CÂN CHO Ô 3X3 (SLOT CONFIG MODAL) */}
       {slotModalData && (
