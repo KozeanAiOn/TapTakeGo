@@ -62,7 +62,7 @@ Write-Host ""
 
 # 3. Run remote update on Pi (preserve Pi store.json, pull, build, pm2 restart)
 Write-Host "[3/3] Dang cap nhat Web tren Raspberry Pi..." -ForegroundColor Yellow
-$remoteCmd = "cd ~/TapTakeGo && cp server/data/store.json /tmp/store_backup.json && git checkout -- server/data/store.json && git pull origin main && mv /tmp/store_backup.json server/data/store.json && cd ~/TapTakeGo/server && npm install && cd ~/TapTakeGo/client && npm install && npm run build && pm2 restart taptakego && sleep 2 && curl -s http://127.0.0.1:5000/api/health && echo ''"
+$remoteCmd = "cd ~/TapTakeGo && cp server/data/store.json /tmp/store_backup.json && git fetch origin main && git reset --hard origin/main && mv /tmp/store_backup.json server/data/store.json && cd ~/TapTakeGo/server && npm install && cd ~/TapTakeGo/client && npm install && npm run build && pm2 restart taptakego && sleep 2 && curl -s http://127.0.0.1:5000/api/health && echo ''"
 ssh -t "${PiUser}@${piHost}" $remoteCmd
 if ($LASTEXITCODE -ne 0) {
   throw "Cap nhat tren Raspberry Pi gap loi (Exit code $LASTEXITCODE)."
