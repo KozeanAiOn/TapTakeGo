@@ -281,8 +281,8 @@ export default function ExitCheckoutKiosk() {
     const standbyQrFallback = staticQrInfo?.base64QR || null;
 
     return (
-      <div className="min-h-[82vh] bg-slate-900/90 rounded-3xl p-6 sm:p-8 text-white flex flex-col items-center justify-center text-center border border-slate-800 shadow-2xl">
-        <div className="bg-white p-1.5 rounded-2xl shadow-2xl border-2 border-blue-500/20 mb-5">
+      <div className="min-h-[82vh] bg-[#14171F] rounded-[28px] p-6 sm:p-10 text-white flex flex-col items-center justify-center text-center border border-white/[0.08] shadow-2xl">
+        <div className="bg-white p-1.5 rounded-2xl shadow-2xl border border-white/15 mb-6">
           <img
             src={standbyQrSrc}
             onError={(e) => {
@@ -295,22 +295,22 @@ export default function ExitCheckoutKiosk() {
           />
         </div>
 
-        <h2 className="text-2xl sm:text-3xl font-extrabold mb-1.5">Sẵn sàng thanh toán</h2>
-        <p className="text-slate-400 max-w-md text-sm mb-4">
-          Hiện chưa có đơn hàng — hiển thị mã QR chuyển khoản bình thường. Khi có đơn hàng, mã QR sẽ tự cập nhật đúng số tiền theo hóa đơn.
+        <h2 className="text-2xl sm:text-3xl font-bold tracking-tight mb-2">Sẵn sàng thanh toán</h2>
+        <p className="text-zinc-400 max-w-md text-sm mb-5 leading-relaxed">
+          Hiện chưa có đơn hàng — hiển thị mã QR chuyển khoản bình thường. Khi có đơn hàng, mã QR tự cập nhật đúng số tiền theo hóa đơn.
         </p>
 
-        <div className="bg-slate-950/80 border border-slate-800 rounded-2xl px-5 py-3 text-xs space-y-1 mb-6 w-full max-w-xs text-left">
+        <div className="bg-[#0B0D12] border border-white/[0.08] rounded-2xl px-5 py-3.5 text-xs space-y-1.5 mb-6 w-full max-w-xs text-left">
           <div className="flex justify-between">
-            <span className="text-slate-400">Ngân hàng:</span>
-            <span className="font-bold text-white">{settings?.bank_id || 'MB'}</span>
+            <span className="text-zinc-400">Ngân hàng</span>
+            <span className="font-semibold text-white">{settings?.bank_id || 'MB'}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-400">Số tài khoản:</span>
-            <span className="font-mono font-bold text-white">{settings?.bank_account || '090123456789'}</span>
+            <span className="text-zinc-400">Số tài khoản</span>
+            <span className="font-mono font-semibold text-white">{settings?.bank_account || '090123456789'}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-slate-400">Chủ tài khoản:</span>
+            <span className="text-zinc-400">Chủ tài khoản</span>
             <span className="font-semibold text-white">{settings?.account_name || 'TAP TAKE GO STORE'}</span>
           </div>
         </div>
@@ -318,7 +318,7 @@ export default function ExitCheckoutKiosk() {
         <button
           onClick={fetchInitialData}
           disabled={loading}
-          className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-semibold text-xs flex items-center gap-2 transition active:scale-[0.99]"
+          className="px-5 py-2.5 bg-[#0A84FF] hover:bg-[#0071E3] text-white rounded-xl font-semibold text-xs flex items-center gap-2 transition active:scale-[0.99]"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           Làm mới
@@ -329,27 +329,27 @@ export default function ExitCheckoutKiosk() {
 
   // ACTIVE CHECKOUT SCREEN (ITEMS IN CART & VIETQR PRESENT)
   return (
-    <div className="min-h-[85vh] bg-slate-950 rounded-3xl p-6 sm:p-8 text-white border border-slate-800 shadow-2xl flex flex-col justify-between">
+    <div className="min-h-[85vh] bg-[#14171F] rounded-[28px] p-6 sm:p-8 text-white border border-white/[0.08] shadow-2xl flex flex-col justify-between">
       {/* Kiosk Header */}
       <div>
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-4 border-b border-slate-800 gap-4">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between pb-4 border-b border-white/[0.08] gap-4">
           <div>
             <div className="flex items-center gap-3">
-              <span className="w-3 h-3 rounded-full bg-emerald-500 animate-ping" />
-              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">TAP TAKE GO CHECKOUT</h1>
+              <span className="w-2.5 h-2.5 rounded-full bg-[#30D158] animate-ping" />
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-white">Tap Take Go Checkout</h1>
             </div>
-            <p className="text-slate-400 text-sm mt-0.5">
-              Khách hàng: <strong className="text-blue-400">{activeCart.customer_name}</strong> • Mã hóa đơn: <strong className="font-mono text-amber-300">#{activeCart.order_code}</strong>
+            <p className="text-zinc-400 text-sm mt-1">
+              Khách hàng: <strong className="text-white">{activeCart.customer_name}</strong> · Mã hóa đơn: <strong className="font-mono text-[#0A84FF]">#{activeCart.order_code}</strong>
             </p>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="px-3.5 py-1.5 rounded-xl bg-blue-900/40 border border-blue-700/50 text-blue-300 text-xs font-semibold flex items-center gap-2">
-              <CreditCard className="w-4 h-4" /> VietQR Tự Động
+            <span className="px-3.5 py-1.5 rounded-full bg-white/[0.07] border border-white/10 text-zinc-200 text-xs font-medium flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-[#0A84FF]" /> VietQR Tự Động
             </span>
             <button
               onClick={fetchInitialData}
-              className="p-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-slate-300 transition"
+              className="p-2 bg-white/[0.07] hover:bg-white/[0.12] rounded-xl text-zinc-300 transition"
               title="Làm mới"
             >
               <RefreshCw className="w-4 h-4" />
@@ -388,21 +388,21 @@ export default function ExitCheckoutKiosk() {
       {/* Main Grid: Left VietQR, Right Receipt */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 my-6 flex-1 items-center">
         {/* Left Column: Dynamic VietQR Display */}
-        <div className="lg:col-span-5 bg-gradient-to-b from-blue-950/40 to-slate-900 rounded-3xl p-6 border-2 border-blue-500/40 shadow-2xl flex flex-col items-center justify-center text-center relative">
+        <div className="lg:col-span-5 bg-[#0E1015] rounded-3xl p-6 border border-white/[0.08] shadow-2xl flex flex-col items-center justify-center text-center relative">
           <div className="absolute top-4 right-4">
-            <span className="flex h-3 w-3 relative">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+            <span className="flex h-2.5 w-2.5 relative">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#30D158] opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#30D158]"></span>
             </span>
           </div>
 
-          <h3 className="text-sm font-bold text-blue-300 mb-3 flex items-center gap-1.5">
-            <QrCode className="w-4 h-4 text-blue-400" />
+          <h3 className="text-sm font-semibold text-zinc-200 mb-3 flex items-center gap-1.5">
+            <QrCode className="w-4 h-4 text-[#0A84FF]" />
             Quét VietQR để thanh toán
           </h3>
 
           {/* QR Container */}
-          <div className="bg-white p-1.5 rounded-2xl shadow-2xl border-2 border-blue-500/30 animate-pulse-glow">
+          <div className="bg-white p-1.5 rounded-2xl shadow-2xl border border-white/20">
             {qrInfo?.vietQrUrl || qrInfo?.base64QR ? (
               <img
                 src={qrInfo.vietQrUrl || qrInfo.base64QR}
@@ -449,7 +449,7 @@ export default function ExitCheckoutKiosk() {
         </div>
 
         {/* Right Column: Itemized Cart Details (Bill) */}
-        <div className="lg:col-span-7 bg-slate-900/80 rounded-3xl p-6 border border-slate-800 backdrop-blur-md shadow-inner flex flex-col justify-between h-full">
+        <div className="lg:col-span-7 bg-[#0E1015] rounded-3xl p-6 border border-white/[0.08] flex flex-col justify-between h-full">
           <div>
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-bold text-lg text-slate-200 flex items-center gap-2">

@@ -234,20 +234,20 @@ export default function App() {
   // ==========================================
   if (isKioskRoute) {
     return (
-      <div className="min-h-screen bg-[#090D16] flex flex-col text-slate-100">
-        <header className="bg-slate-900/80 backdrop-blur-md border-b border-slate-800/80 px-6 h-14 flex items-center justify-between">
+      <div className="min-h-screen bg-[#0B0D12] flex flex-col text-zinc-100">
+        <header className="sticky top-0 z-40 bg-[#12151C]/80 backdrop-blur-xl border-b border-white/[0.08] px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <BrandLogo className="w-8 h-8 shrink-0" />
-            <span className="font-extrabold text-white tracking-tight text-sm">TAP TAKE GO</span>
-            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-1">
-              <Tv className="w-3 h-3" /> Exit Kiosk
+            <span className="font-semibold text-white tracking-tight text-sm">TAP TAKE GO</span>
+            <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-white/[0.08] text-zinc-200 border border-white/10 inline-flex items-center gap-1.5">
+              <Tv className="w-3 h-3 text-[#0A84FF]" /> Kiosk Thanh Toán
             </span>
           </div>
-          <div className="flex items-center gap-2 text-xs text-slate-400">
+          <div className="flex items-center gap-2 text-xs text-zinc-400">
             <span>{isConnected ? 'Trực tuyến' : 'Mất kết nối'}</span>
             <span
               title={isConnected ? 'Đã kết nối' : 'Mất kết nối'}
-              className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400' : 'bg-rose-500'}`}
+              className={`w-2 h-2 rounded-full ${isConnected ? 'bg-[#30D158]' : 'bg-rose-500'}`}
             />
           </div>
         </header>
@@ -259,40 +259,40 @@ export default function App() {
   }
 
   // ==========================================
-  // 1. LANDING AUTH SCREEN (CLEAN & MINIMAL)
+  // 1. LANDING AUTH SCREEN (APPLE / GOOGLE MINIMALISM)
   // ==========================================
   if (!currentUser) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
-        {/* Subtle refined radial aura */}
+      <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
+        {/* Subtle refined ambient spotlight */}
         <div
-          className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[680px] h-[420px] rounded-full opacity-60 blur-3xl"
+          className="pointer-events-none absolute -top-48 left-1/2 -translate-x-1/2 w-[760px] h-[440px] rounded-full opacity-70 blur-3xl"
           style={{
             background:
-              'radial-gradient(circle at 35% 40%, rgba(37, 99, 235, 0.14), transparent 62%), radial-gradient(circle at 70% 45%, rgba(16, 185, 129, 0.12), transparent 60%)'
+              'radial-gradient(circle at 38% 40%, rgba(0, 113, 227, 0.11), transparent 62%), radial-gradient(circle at 68% 45%, rgba(16, 185, 129, 0.08), transparent 60%)'
           }}
         />
 
-        <main className="w-full max-w-[400px] relative z-10 animate-fade-in">
-          <div className="bg-white rounded-3xl shadow-[0_20px_50px_-20px_rgba(15,23,42,0.12)] border border-slate-200/80 p-7 sm:p-8">
+        <main className="w-full max-w-[412px] relative z-10 animate-fade-in">
+          <div className="apple-card rounded-[28px] p-8 sm:p-9">
             {/* Brand Lockup */}
-            <div className="text-center mb-6">
-              <BrandLogo className="w-16 h-16 mx-auto mb-3 drop-shadow-sm" />
-              <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">TAP TAKE GO</h1>
-              <p className="text-xs text-slate-500 mt-1">Cửa hàng thông minh không người bán</p>
+            <div className="text-center mb-7">
+              <BrandLogo className="w-16 h-16 mx-auto mb-3.5 drop-shadow-sm" />
+              <h1 className="text-2xl font-bold text-[#1D1D1F] tracking-tight">Tap Take Go</h1>
+              <p className="text-[13px] text-[#6E6E73] mt-1 font-normal">Cửa hàng thông minh không người bán</p>
             </div>
 
             {/* Clean Segmented Switcher */}
-            <div className="grid grid-cols-2 bg-slate-100/90 p-1 rounded-xl mb-6 border border-slate-200/70" role="tablist">
+            <div className="grid grid-cols-2 bg-[#EFEFF4] p-1 rounded-2xl mb-6" role="tablist">
               <button
                 type="button"
                 role="tab"
                 aria-selected={authTab === 'login'}
                 onClick={() => { setAuthTab('login'); setAuthError(''); setAuthSuccess(''); }}
-                className={`py-2 rounded-lg font-semibold text-xs transition-all ${
+                className={`py-2 rounded-xl font-semibold text-xs transition-all ${
                   authTab === 'login'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
+                    ? 'bg-white text-[#1D1D1F] shadow-sm'
+                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
                 }`}
               >
                 Đăng nhập
@@ -307,10 +307,10 @@ export default function App() {
                   setAuthSuccess('');
                   setShowRegisterModal(true);
                 }}
-                className={`py-2 rounded-lg font-semibold text-xs transition-all ${
+                className={`py-2 rounded-xl font-semibold text-xs transition-all ${
                   authTab === 'register'
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
+                    ? 'bg-white text-[#1D1D1F] shadow-sm'
+                    : 'text-[#6E6E73] hover:text-[#1D1D1F]'
                 }`}
               >
                 Đăng ký
@@ -387,7 +387,7 @@ export default function App() {
                 <button
                   type="submit"
                   disabled={authLoading}
-                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-sm font-semibold shadow-sm shadow-blue-600/20 transition active:scale-[0.99]"
+                  className="w-full py-2.5 bg-[#0071E3] hover:bg-[#005BB5] disabled:opacity-60 text-white rounded-xl text-sm font-semibold shadow-sm transition active:scale-[0.99]"
                 >
                   {authLoading ? 'Đang xác thực...' : 'Đăng nhập'}
                 </button>
@@ -425,7 +425,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowRegisterModal(true)}
-                  className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold shadow-sm shadow-blue-600/20 transition active:scale-[0.99] inline-flex items-center justify-center gap-2"
+                  className="w-full py-2.5 bg-[#0071E3] hover:bg-[#005BB5] text-white rounded-xl text-sm font-semibold shadow-sm transition active:scale-[0.99] inline-flex items-center justify-center gap-2"
                 >
                   <Radio className="w-4 h-4" /> Mở cửa sổ quét thẻ RFID đăng ký
                 </button>
@@ -465,22 +465,22 @@ export default function App() {
   const isAdmin = currentUser.role === 'admin';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col text-slate-900">
-      {/* Clean Minimal Top Header */}
-      <header className="sticky top-0 z-50 bg-white/90 backdrop-blur-md border-b border-slate-200/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-15 py-2.5 flex items-center justify-between gap-3">
+    <div className="min-h-screen bg-[#F5F5F7] flex flex-col text-[#1D1D1F]">
+      {/* Frosted Glass Minimal Top Header */}
+      <header className="sticky top-0 z-50 apple-glass border-b border-black/[0.06]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex items-center justify-between gap-3">
           {/* Brand */}
           <div className="flex items-center gap-2.5 min-w-0">
             <BrandLogo className="w-9 h-9 shrink-0" />
             <div className="flex items-center gap-2 min-w-0">
-              <span className="font-extrabold text-slate-900 tracking-tight text-base truncate">
-                TAP TAKE GO
+              <span className="font-bold text-[#1D1D1F] tracking-tight text-base truncate">
+                Tap Take Go
               </span>
               <span
-                className={`hidden sm:inline-flex text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                className={`hidden sm:inline-flex text-[11px] font-medium px-2.5 py-0.5 rounded-full ${
                   isAdmin
-                    ? 'bg-blue-50 text-blue-700 border border-blue-200/70'
-                    : 'bg-emerald-50 text-emerald-700 border border-emerald-200/70'
+                    ? 'bg-[#0071E3]/10 text-[#0071E3]'
+                    : 'bg-emerald-500/10 text-emerald-700'
                 }`}
               >
                 {isAdmin ? 'Quản lý' : 'Khách hàng'}
@@ -489,24 +489,24 @@ export default function App() {
           </div>
 
           {/* Dedicated Role View Indicator */}
-          <nav aria-label="Điều hướng chính" className="hidden md:flex items-center bg-slate-100/90 p-1 rounded-xl border border-slate-200/70">
+          <nav aria-label="Điều hướng chính" className="hidden md:flex items-center bg-[#EFEFF4] p-1 rounded-xl">
             {isAdmin ? (
               <button
                 type="button"
                 onClick={() => setCurrentView('admin')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-sm"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-[#1D1D1F] shadow-sm"
               >
-                <Settings className="w-3.5 h-3.5 text-blue-600" />
-                <span>Quản Trị & Giám Sát</span>
+                <Settings className="w-3.5 h-3.5 text-[#0071E3]" />
+                <span>Quản Trị &amp; Giám Sát</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setCurrentView('customer')}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-slate-900 shadow-sm"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white text-[#1D1D1F] shadow-sm"
               >
-                <Smartphone className="w-3.5 h-3.5 text-blue-600" />
-                <span>Giỏ Hàng & Thẻ Của Tôi</span>
+                <Smartphone className="w-3.5 h-3.5 text-[#0071E3]" />
+                <span>Giỏ Hàng &amp; Thẻ Của Tôi</span>
               </button>
             )}
           </nav>
@@ -521,22 +521,22 @@ export default function App() {
                   setShowServerConfigModal(true);
                 }}
                 title="Đổi địa chỉ Server"
-                className="p-2 text-slate-500 hover:text-blue-600 hover:bg-slate-100 rounded-xl transition flex items-center gap-1 text-xs font-semibold"
+                className="p-2 text-[#6E6E73] hover:text-[#0071E3] hover:bg-black/[0.04] rounded-xl transition flex items-center gap-1 text-xs font-medium"
               >
                 <Settings className="w-4 h-4" />
                 <span className="hidden sm:inline">Server</span>
               </button>
             )}
 
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-100/90 text-slate-700 border border-slate-200/70">
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[#EFEFF4] text-[#1D1D1F]">
               {isAdmin ? (
                 <>
-                  <Shield className="w-3.5 h-3.5 text-blue-600" />
+                  <Shield className="w-3.5 h-3.5 text-[#0071E3]" />
                   <span>{currentUser.username || 'quanly1'}</span>
                 </>
               ) : (
                 <>
-                  <User className="w-3.5 h-3.5 text-blue-600" />
+                  <User className="w-3.5 h-3.5 text-[#0071E3]" />
                   <span className="max-w-[110px] truncate">{currentUser.name}</span>
                 </>
               )}
@@ -546,7 +546,7 @@ export default function App() {
               type="button"
               onClick={handleLogout}
               title="Đăng xuất"
-              className="px-2.5 py-1.5 text-slate-500 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition flex items-center gap-1.5 text-xs font-semibold"
+              className="px-2.5 py-1.5 text-[#6E6E73] hover:text-rose-600 hover:bg-rose-500/10 rounded-xl transition flex items-center gap-1.5 text-xs font-medium"
             >
               <LogOut className="w-4 h-4" />
               <span className="hidden sm:inline">Đăng xuất</span>
@@ -554,21 +554,21 @@ export default function App() {
 
             <span
               title={isConnected ? 'Đã kết nối real-time' : 'Mất kết nối'}
-              className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-500' : 'bg-rose-500'}`}
+              className={`w-2 h-2 rounded-full ${isConnected ? 'bg-[#30D158]' : 'bg-rose-500'}`}
             />
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {!isAdmin && <CustomerPortal user={currentUser} />}
         {isAdmin && <AdminPortal />}
       </main>
 
       {/* Minimal Footer */}
-      <footer className="border-t border-slate-200/70 bg-white/60 py-3 text-center text-[11px] text-slate-400">
-        Tap Take Go • Smart Retail
+      <footer className="border-t border-black/[0.06] bg-white/60 py-3.5 text-center text-[11px] text-[#6E6E73]">
+        Tap Take Go · Smart Retail System
       </footer>
       {serverConfigModal}
     </div>

@@ -327,37 +327,37 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
 
   return (
     <div className="max-w-2xl mx-auto pb-12">
-      {/* Compact Customer Profile Card */}
-      <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 rounded-3xl p-5 sm:p-6 text-white shadow-lg mb-5 relative overflow-hidden">
+      {/* Apple Wallet-inspired Titanium Membership & RFID Pass Card */}
+      <div className="bg-gradient-to-br from-[#1C1E24] via-[#15171C] to-[#0E1014] border border-white/10 rounded-[26px] p-5 sm:p-6 text-white shadow-[0_18px_40px_-18px_rgba(15,23,42,0.55)] mb-5 relative overflow-hidden">
         <div className="flex items-center justify-between gap-3 mb-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md flex items-center justify-center font-bold text-lg border border-white/15 shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center font-semibold text-lg border border-white/10 shrink-0">
               {currentUser?.name ? currentUser.name.charAt(0).toUpperCase() : <User className="w-5 h-5" />}
             </div>
             <div className="min-w-0">
-              <h2 className="text-lg font-bold truncate">{currentUser?.name || 'Khách hàng'}</h2>
-              <p className="text-slate-300 text-xs flex items-center gap-1.5 font-mono">
+              <h2 className="text-lg font-bold tracking-tight truncate">{currentUser?.name || 'Khách hàng'}</h2>
+              <p className="text-zinc-400 text-xs flex items-center gap-1.5 font-mono">
                 <Smartphone className="w-3.5 h-3.5 opacity-75" />
                 {currentUser?.phone_number || '—'}
               </p>
             </div>
           </div>
 
-          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold shrink-0 ${
-            isInStore ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30' : 'bg-white/10 text-slate-300 border border-white/10'
+          <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium shrink-0 ${
+            isInStore ? 'bg-[#30D158]/15 text-[#30D158] border border-[#30D158]/25' : 'bg-white/[0.08] text-zinc-300 border border-white/10'
           }`}>
-            <span className={`w-2 h-2 rounded-full ${isInStore ? 'bg-emerald-400' : 'bg-slate-400'}`} />
+            <span className={`w-2 h-2 rounded-full ${isInStore ? 'bg-[#30D158]' : 'bg-zinc-400'}`} />
             {isInStore ? 'Trong cửa hàng' : 'Ngoài cửa hàng'}
           </span>
         </div>
 
         {/* RFID Card Row */}
-        <div className="bg-white/10 rounded-2xl px-4 py-3 border border-white/10 flex items-center justify-between">
+        <div className="bg-white/[0.07] rounded-2xl px-4 py-3 border border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <CreditCard className="w-5 h-5 text-sky-300 shrink-0" />
+            <CreditCard className="w-5 h-5 text-[#0A84FF] shrink-0" />
             <div>
-              <p className="text-[11px] text-slate-300">Thẻ RFID</p>
-              <p className="font-mono font-bold tracking-wider text-sm">{currentUser?.rfid_card_id || 'Chưa cấp thẻ'}</p>
+              <p className="text-[11px] text-zinc-400">Thẻ RFID liên kết</p>
+              <p className="font-mono font-semibold tracking-wider text-sm">{currentUser?.rfid_card_id || 'Chưa cấp thẻ'}</p>
             </div>
           </div>
           {currentUser?.rfid_card_id && (
@@ -375,7 +375,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           <div className="mt-3 pt-3 border-t border-white/10 flex justify-end">
             <button
               onClick={onOpenAuthModal}
-              className="px-3 py-1.5 bg-white/15 hover:bg-white/25 rounded-xl font-semibold text-xs transition inline-flex items-center gap-1.5 text-white"
+              className="px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl font-medium text-xs transition inline-flex items-center gap-1.5 text-white"
             >
               <UserPlus className="w-3.5 h-3.5" /> Đổi tài khoản
             </button>
@@ -384,19 +384,19 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-3 gap-1 mb-5 bg-white rounded-2xl p-1 border border-slate-200/80 shadow-sm">
+      <div className="grid grid-cols-3 gap-1 mb-5 bg-[#EFEFF4] rounded-2xl p-1">
         <button
           onClick={() => setActiveTab('cart')}
           className={`py-2.5 px-3 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all ${
             activeTab === 'cart'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'bg-white text-[#1D1D1F] shadow-sm'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <ShoppingBag className="w-4 h-4 shrink-0" />
+          <ShoppingBag className={`w-4 h-4 shrink-0 ${activeTab === 'cart' ? 'text-[#0071E3]' : ''}`} />
           <span>Giỏ hàng</span>
           {activeCart?.items?.length > 0 && (
-            <span className="min-w-5 h-5 px-1 rounded-full bg-amber-400 text-slate-900 text-[11px] font-bold flex items-center justify-center tabular-nums">
+            <span className="min-w-5 h-5 px-1 rounded-full bg-[#0071E3] text-white text-[11px] font-bold flex items-center justify-center tabular-nums">
               {activeCart.items.reduce((sum, i) => sum + i.quantity, 0)}
             </span>
           )}
@@ -406,11 +406,11 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           onClick={() => setActiveTab('history')}
           className={`py-2.5 px-3 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all ${
             activeTab === 'history'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'bg-white text-[#1D1D1F] shadow-sm'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <Clock className="w-4 h-4 shrink-0" />
+          <Clock className={`w-4 h-4 shrink-0 ${activeTab === 'history' ? 'text-[#0071E3]' : ''}`} />
           <span>Hóa đơn ({orders.length})</span>
         </button>
 
@@ -418,11 +418,11 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           onClick={() => setActiveTab('complaints')}
           className={`py-2.5 px-3 rounded-xl font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-all ${
             activeTab === 'complaints'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+              ? 'bg-white text-[#1D1D1F] shadow-sm'
+              : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <AlertCircle className="w-4 h-4 shrink-0" />
+          <AlertCircle className={`w-4 h-4 shrink-0 ${activeTab === 'complaints' ? 'text-[#0071E3]' : ''}`} />
           <span>Khiếu nại ({complaints.length})</span>
         </button>
       </div>
@@ -569,7 +569,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
 
               {/* INLINE PAYMENT QR WHEN CUSTOMER HAS TAKEN ITEMS */}
               {activeCart.total_amount > 0 && (
-                <div className="bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 text-white rounded-3xl p-6 border border-blue-800/60 shadow-xl">
+                <div className="bg-[#14171F] text-white rounded-3xl p-6 border border-white/10 shadow-xl">
                   <div className="flex items-center justify-between mb-4">
                     <div>
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-semibold mb-1">
@@ -829,9 +829,9 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
             </div>
           ) : (
             /* ACTIVE CHECKOUT & VIETQR MODAL */
-            <div className="bg-slate-900 rounded-3xl max-w-3xl w-full border border-slate-700 shadow-2xl text-white overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="bg-[#14171F] rounded-[28px] max-w-3xl w-full border border-white/10 shadow-2xl text-white overflow-hidden flex flex-col max-h-[90vh]">
               {/* Modal Top Header */}
-              <div className="p-5 border-b border-slate-800 flex items-center justify-between bg-slate-950/60">
+              <div className="p-5 border-b border-white/[0.08] flex items-center justify-between bg-[#0E1015]">
                 <div className="flex items-center gap-2.5">
                   <div className="w-3 h-3 rounded-full bg-emerald-500 animate-ping" />
                   <div>

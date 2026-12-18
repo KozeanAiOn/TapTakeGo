@@ -57,27 +57,27 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in">
-      <div className="bg-white rounded-3xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden relative">
+      <div className="bg-white rounded-[28px] max-w-md w-full shadow-2xl border border-black/[0.08] overflow-hidden relative">
         <button
           type="button"
           onClick={onClose}
           aria-label="Đóng"
-          className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100 transition"
+          className="absolute top-4 right-4 p-2 text-[#6E6E73] hover:text-[#1D1D1F] rounded-full hover:bg-black/[0.05] transition"
         >
           <X className="w-5 h-5" />
         </button>
 
-        <div className="p-6 pb-4 border-b border-slate-100 text-center">
+        <div className="p-6 pb-4 border-b border-black/[0.06] text-center">
           <BrandLogo className="w-12 h-12 mx-auto mb-2" />
-          <h2 className="text-lg font-extrabold text-slate-900">Tap Take Go</h2>
+          <h2 className="text-lg font-bold text-[#1D1D1F]">Tap Take Go</h2>
         </div>
 
-        <div className="grid grid-cols-2 bg-slate-100 p-1 mx-6 mt-4 rounded-xl border border-slate-200/70">
+        <div className="grid grid-cols-2 bg-[#EFEFF4] p-1 mx-6 mt-4 rounded-2xl">
           <button
             type="button"
             onClick={() => { setTab('login'); setErrorMsg(''); }}
-            className={`py-2 text-xs font-semibold rounded-lg transition-all ${
-              tab === 'login' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+            className={`py-2 text-xs font-semibold rounded-xl transition-all ${
+              tab === 'login' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
             }`}
           >
             Đăng nhập
@@ -85,8 +85,8 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
           <button
             type="button"
             onClick={() => { setTab('register'); setErrorMsg(''); }}
-            className={`py-2 text-xs font-semibold rounded-lg transition-all ${
-              tab === 'register' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+            className={`py-2 text-xs font-semibold rounded-xl transition-all ${
+              tab === 'register' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
             }`}
           >
             Đăng ký
@@ -157,7 +157,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold shadow-sm transition active:scale-[0.99]"
+              className="w-full py-2.5 bg-[#0071E3] hover:bg-[#005BB5] text-white rounded-xl text-sm font-semibold shadow-sm transition active:scale-[0.99]"
             >
               {loading ? 'Đang xác thực...' : 'Đăng nhập'}
             </button>

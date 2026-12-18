@@ -279,45 +279,45 @@ export default function RfidRegisterModal({
         e.preventDefault();
         handleClose();
       }}
-      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-3xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl open:animate-fade-in"
+      className="m-auto w-[calc(100%-2rem)] max-w-md rounded-[28px] border border-black/[0.08] bg-white p-0 text-[#1D1D1F] shadow-2xl open:animate-fade-in"
     >
       <div className="relative p-6">
         <button
           type="button"
           onClick={handleClose}
           aria-label="Đóng cửa sổ tạo tài khoản"
-          className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100 transition"
+          className="absolute top-4 right-4 p-2 text-[#6E6E73] hover:text-[#1D1D1F] rounded-full hover:bg-black/[0.05] transition"
         >
           <X className="w-5 h-5" />
         </button>
 
         {/* Header + Step Indicator */}
-        <div className="pr-8 pb-4 border-b border-slate-100">
+        <div className="pr-8 pb-4 border-b border-black/[0.06]">
           <div className="flex items-center gap-2 mb-2">
             <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                 step === 'scan'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-emerald-100 text-emerald-700'
+                  ? 'bg-[#0071E3] text-white'
+                  : 'bg-emerald-500/10 text-emerald-700'
               }`}
             >
               1. Quét thẻ RFID
             </span>
             <span className="text-slate-300 text-xs">→</span>
             <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                 step === 'form'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-100 text-slate-500'
+                  ? 'bg-[#0071E3] text-white'
+                  : 'bg-[#EFEFF4] text-[#6E6E73]'
               }`}
             >
               2. Điền thông tin
             </span>
           </div>
-          <h1 id={headingId} className="text-lg font-extrabold text-slate-900">
+          <h1 id={headingId} className="text-lg font-bold text-[#1D1D1F]">
             {step === 'scan' ? 'Quét thẻ RFID đăng ký' : title}
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <p className="text-xs text-[#6E6E73] mt-0.5">
             {step === 'scan'
               ? subtitle
               : 'Bước 2/2: Nhập thông tin để hoàn tất liên kết thẻ vào tài khoản'}
@@ -327,26 +327,26 @@ export default function RfidRegisterModal({
         {/* STEP 1: SCAN RFID CARD */}
         {step === 'scan' && (
           <div className="pt-5 space-y-4">
-            <div className="rounded-2xl border-2 border-dashed border-blue-200 bg-gradient-to-b from-blue-50/70 to-slate-50 p-6 text-center">
+            <div className="rounded-2xl border border-dashed border-[#0071E3]/30 bg-[#F5F5F7] p-6 text-center">
               <div className="relative mx-auto mb-3 w-20 h-20 flex items-center justify-center">
-                <span className="absolute inset-0 rounded-full bg-blue-500/15 animate-ping" />
-                <div className="relative w-16 h-16 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-lg shadow-blue-600/25">
+                <span className="absolute inset-0 rounded-full bg-[#0071E3]/15 animate-ping" />
+                <div className="relative w-16 h-16 rounded-2xl bg-[#0071E3] text-white flex items-center justify-center shadow-lg shadow-[#0071E3]/25">
                   <Radio className="w-8 h-8" />
                 </div>
               </div>
 
-              <p className="text-sm font-bold text-slate-900">
+              <p className="text-sm font-bold text-[#1D1D1F]">
                 {checkingUid
                   ? 'Đang kiểm tra thẻ RFID...'
                   : 'Chạm / quẹt thẻ RFID vào đầu đọc'}
               </p>
-              <p className="text-xs text-slate-600 mt-1">
+              <p className="text-xs text-[#6E6E73] mt-1">
                 Ngay khi đầu đọc nhận thẻ hợp lệ, cửa sổ điền thông tin tài khoản sẽ tự động mở ra.
               </p>
 
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 {isSerialConnected ? (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/10 text-emerald-700 text-xs font-semibold">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                     Đầu đọc RFID USB đang sẵn sàng chờ thẻ
                   </span>
@@ -356,7 +356,7 @@ export default function RfidRegisterModal({
                     autoFocus
                     onClick={connectLocalSerial}
                     disabled={localSerialConnecting}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-[0.99]"
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#0071E3] hover:bg-[#005BB5] text-white rounded-xl text-xs font-semibold shadow-sm transition active:scale-[0.99]"
                   >
                     <Usb className="w-4 h-4" />
                     {localSerialConnecting ? 'Đang kết nối cổng USB...' : 'Kết nối đầu đọc RFID USB'}
@@ -533,7 +533,7 @@ export default function RfidRegisterModal({
               <button
                 type="submit"
                 disabled={submitting}
-                className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white rounded-xl text-sm font-bold shadow-sm transition active:scale-[0.99]"
+                className="flex-1 py-2.5 bg-[#0071E3] hover:bg-[#005BB5] disabled:opacity-60 text-white rounded-xl text-sm font-semibold shadow-sm transition active:scale-[0.99]"
               >
                 {submitting ? 'Đang lưu & liên kết thẻ...' : 'Tạo tài khoản & Liên kết thẻ'}
               </button>

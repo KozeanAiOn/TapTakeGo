@@ -1311,9 +1311,9 @@ export default function AdminPortal() {
       {/* Compact Toolbar + Status Toast */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">Bảng điều khiển</h1>
+          <h1 className="text-2xl font-bold text-[#1D1D1F] tracking-tight">Bảng điều khiển</h1>
           {statusMsg && (
-            <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full animate-fade-in inline-flex items-center gap-1.5">
+            <span className="text-xs font-medium text-emerald-700 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1 rounded-full animate-fade-in inline-flex items-center gap-1.5">
               <CheckCircle className="w-3.5 h-3.5" /> {statusMsg}
             </span>
           )}
@@ -1321,10 +1321,10 @@ export default function AdminPortal() {
 
         <button
           onClick={fetchAll}
-          className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-200/80 rounded-xl text-slate-600 hover:text-slate-900 text-xs font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
+          className="px-3.5 py-2 bg-white hover:bg-[#EFEFF4] border border-black/[0.08] rounded-xl text-[#1D1D1F] text-xs font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
           title="Làm mới dữ liệu"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 text-[#0071E3] ${loading ? 'animate-spin' : ''}`} />
           <span>Làm mới</span>
         </button>
       </div>
@@ -1348,33 +1348,33 @@ export default function AdminPortal() {
         </div>
       )}
 
-      {/* 8-Tab Admin Navigation Bar */}
-      <div className="flex flex-wrap gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200/80 shadow-sm">
+      {/* 8-Tab Admin Navigation Bar (Unified Apple/Google Pill Segmented Bar) */}
+      <div className="flex flex-wrap gap-1 bg-[#EFEFF4] p-1 rounded-2xl">
         <button
           onClick={() => setActiveTab('dashboard')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'dashboard' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+            activeTab === 'dashboard' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <LayoutDashboard className="w-3.5 h-3.5" /> Dashboard
+          <LayoutDashboard className={`w-3.5 h-3.5 ${activeTab === 'dashboard' ? 'text-[#0071E3]' : ''}`} /> Dashboard
         </button>
 
         <button
           onClick={() => setActiveTab('products')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'products' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+            activeTab === 'products' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <Package className="w-3.5 h-3.5" /> Sản Phẩm ({products.length})
+          <Package className={`w-3.5 h-3.5 ${activeTab === 'products' ? 'text-[#0071E3]' : ''}`} /> Sản Phẩm ({products.length})
         </button>
 
         <button
           onClick={() => setActiveTab('shelves')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'shelves' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+            activeTab === 'shelves' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <Layers className="w-3.5 h-3.5" /> Kệ Hàng &amp; Cảm Biến ({shelves.length})
+          <Layers className={`w-3.5 h-3.5 ${activeTab === 'shelves' ? 'text-[#0071E3]' : ''}`} /> Kệ Hàng &amp; Cảm Biến ({shelves.length})
           {lowStockShelves.length > 0 && (
             <span className="min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {lowStockShelves.length}
@@ -1385,21 +1385,21 @@ export default function AdminPortal() {
         <button
           onClick={() => setActiveTab('orders')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'orders' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+            activeTab === 'orders' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <FileText className="w-3.5 h-3.5" /> Đơn Hàng ({orders.length})
+          <FileText className={`w-3.5 h-3.5 ${activeTab === 'orders' ? 'text-[#0071E3]' : ''}`} /> Đơn Hàng ({orders.length})
         </button>
 
         <button
           onClick={() => setActiveTab('customers')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'customers' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+            activeTab === 'customers' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <Users className="w-3.5 h-3.5" /> Khách Hàng ({customers.length})
+          <Users className={`w-3.5 h-3.5 ${activeTab === 'customers' ? 'text-[#0071E3]' : ''}`} /> Khách Hàng ({customers.length})
           {customers.filter((c) => c.is_in_store).length > 0 && (
-            <span className="min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
+            <span className="min-w-4 h-4 px-1 rounded-full bg-[#30D158] text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {customers.filter((c) => c.is_in_store).length}
             </span>
           )}
@@ -1408,15 +1408,13 @@ export default function AdminPortal() {
         <button
           onClick={() => setActiveTab('rfid_gate')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'rfid_gate'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-600 hover:text-blue-600 hover:bg-blue-50/70'
+            activeTab === 'rfid_gate' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <Radio className={`w-3.5 h-3.5 ${activeTab === 'rfid_gate' ? 'text-white' : 'text-emerald-500'}`} />
+          <Radio className={`w-3.5 h-3.5 ${activeTab === 'rfid_gate' ? 'text-[#0071E3]' : 'text-emerald-600'}`} />
           <span>Cổng RFID &amp; Quét Thẻ</span>
           {gateData.counts?.inside > 0 && (
-            <span className="min-w-4 h-4 px-1 rounded-full bg-emerald-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
+            <span className="min-w-4 h-4 px-1 rounded-full bg-[#30D158] text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {gateData.counts.inside}
             </span>
           )}
@@ -1425,25 +1423,23 @@ export default function AdminPortal() {
         <button
           onClick={() => setActiveTab('camera_ai')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'camera_ai'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : 'text-slate-600 hover:text-indigo-600 hover:bg-indigo-50/70'
+            activeTab === 'camera_ai' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <Camera className={`w-3.5 h-3.5 ${activeTab === 'camera_ai' ? 'text-white' : 'text-indigo-500'}`} />
+          <Camera className={`w-3.5 h-3.5 ${activeTab === 'camera_ai' ? 'text-[#0071E3]' : ''}`} />
           <span>Camera AI Kệ Hàng</span>
           {aiState.running && (
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+            <span className="w-2 h-2 rounded-full bg-[#30D158] animate-ping" />
           )}
         </button>
 
         <button
           onClick={() => setActiveTab('settings')}
           className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl font-semibold text-xs transition-all ${
-            activeTab === 'settings' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+            activeTab === 'settings' ? 'bg-white text-[#1D1D1F] shadow-sm' : 'text-[#6E6E73] hover:text-[#1D1D1F]'
           }`}
         >
-          <SettingsIcon className="w-3.5 h-3.5" /> Cài Đặt Ngân Hàng &amp; VietQR
+          <SettingsIcon className={`w-3.5 h-3.5 ${activeTab === 'settings' ? 'text-[#0071E3]' : ''}`} /> Cài Đặt Ngân Hàng &amp; VietQR
         </button>
       </div>
 
@@ -1452,45 +1448,45 @@ export default function AdminPortal() {
         <div className="space-y-5">
           {/* 4 Stat Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
                 <DollarSign className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-medium">Doanh thu hôm nay</p>
-                <p className="text-xl font-extrabold text-slate-900 tabular-nums">{formatVND(todayRevenue)}</p>
+                <p className="text-xs text-[#6E6E73] font-medium">Doanh thu hôm nay</p>
+                <p className="text-xl font-bold text-[#1D1D1F] tabular-nums">{formatVND(todayRevenue)}</p>
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-[#0071E3]/10 text-[#0071E3] flex items-center justify-center shrink-0">
                 <FileText className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-medium">Hóa đơn</p>
-                <p className="text-xl font-extrabold text-slate-900 tabular-nums">{orders.length} đơn</p>
+                <p className="text-xs text-[#6E6E73] font-medium">Hóa đơn</p>
+                <p className="text-xl font-bold text-[#1D1D1F] tabular-nums">{orders.length} đơn</p>
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-slate-900/[0.06] text-[#1D1D1F] flex items-center justify-center shrink-0">
                 <Users className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-medium">Đang mua sắm</p>
-                <p className="text-xl font-extrabold text-slate-900 tabular-nums">{activeShopperCount} khách</p>
+                <p className="text-xs text-[#6E6E73] font-medium">Đang mua sắm</p>
+                <p className="text-xl font-bold text-[#1D1D1F] tabular-nums">{activeShopperCount} khách</p>
               </div>
             </div>
 
-            <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
               <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
-                lowStockShelves.length > 0 ? 'bg-rose-50 text-rose-600' : 'bg-slate-100 text-slate-500'
+                lowStockShelves.length > 0 ? 'bg-rose-500/10 text-rose-600' : 'bg-[#EFEFF4] text-[#6E6E73]'
               }`}>
                 <AlertTriangle className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-slate-500 font-medium">Kệ cần bổ sung</p>
-                <p className={`text-xl font-extrabold tabular-nums ${lowStockShelves.length > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                <p className="text-xs text-[#6E6E73] font-medium">Kệ cần bổ sung</p>
+                <p className={`text-xl font-bold tabular-nums ${lowStockShelves.length > 0 ? 'text-rose-600' : 'text-[#1D1D1F]'}`}>
                   {lowStockShelves.length} kệ
                 </p>
               </div>
@@ -1498,13 +1494,13 @@ export default function AdminPortal() {
           </div>
 
           {/* Shelf Realtime Health Matrix */}
-          <div className="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200/80 shadow-sm">
+          <div className="apple-card p-5 sm:p-6 rounded-2xl">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="font-bold text-slate-900 text-sm flex items-center gap-2">
-                <Layers className="w-4 h-4 text-blue-600" />
+              <h2 className="font-bold text-[#1D1D1F] text-sm flex items-center gap-2">
+                <Layers className="w-4 h-4 text-[#0071E3]" />
                 Trạng thái kệ hàng
               </h2>
-              <span className="text-[11px] text-slate-400 font-mono">HX711</span>
+              <span className="text-[11px] text-[#6E6E73] font-mono">HX711</span>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1512,33 +1508,33 @@ export default function AdminPortal() {
                 const isLow = slot.status === 'Needs Restock';
                 return (
                   <div key={slot._id} className={`p-4 rounded-2xl border transition-all ${
-                    isLow ? 'bg-rose-50/70 border-rose-200' : 'bg-slate-50 border-slate-200'
+                    isLow ? 'bg-rose-50/70 border-rose-200' : 'bg-[#F5F5F7] border-black/[0.06]'
                   }`}>
                     <div className="flex items-center justify-between mb-2">
-                      <span className="font-mono font-bold text-xs bg-slate-900 text-white px-2 py-0.5 rounded">
+                      <span className="font-mono font-semibold text-xs bg-[#1D1D1F] text-white px-2.5 py-0.5 rounded-md">
                         {slot.slot_id}
                       </span>
-                      <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                        isLow ? 'bg-rose-200 text-rose-800' : 'bg-emerald-100 text-emerald-800'
+                      <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
+                        isLow ? 'bg-rose-100 text-rose-700' : 'bg-emerald-500/10 text-emerald-700'
                       }`}>
                         {isLow ? 'Sắp Hết' : 'Bình Thường'}
                       </span>
                     </div>
 
-                    <h4 className="font-bold text-slate-800 text-sm truncate">{slot.product?.name || 'Chưa gán SP'}</h4>
-                    <p className="text-xs text-slate-500 mb-3">
-                      Ước tính còn: <strong className="text-slate-900 font-bold">{slot.estimated_quantity} món</strong>
+                    <h4 className="font-semibold text-[#1D1D1F] text-sm truncate">{slot.product?.name || 'Chưa gán SP'}</h4>
+                    <p className="text-xs text-[#6E6E73] mb-3">
+                      Ước tính còn: <strong className="text-[#1D1D1F] font-semibold">{slot.estimated_quantity} món</strong>
                     </p>
 
-                    <div className="flex justify-between items-center text-xs font-mono text-slate-600 bg-white p-2 rounded-xl border border-slate-200 mb-3">
-                      <span>Cân nặng:</span>
-                      <strong className="text-blue-600 font-bold">{slot.current_total_weight}g</strong>
+                    <div className="flex justify-between items-center text-xs font-mono text-[#6E6E73] bg-white p-2.5 rounded-xl border border-black/[0.06] mb-3">
+                      <span>Cân nặng</span>
+                      <strong className="text-[#0071E3] font-semibold">{slot.current_total_weight}g</strong>
                     </div>
 
                     {isLow && (
                       <button
                         onClick={() => handleRestockShelf(slot.slot_id, 10)}
-                        className="w-full py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5"
+                        className="w-full py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5"
                       >
                         <RotateCcw className="w-3.5 h-3.5" /> Nạp Đầy Kệ (10 Món)
                       </button>
