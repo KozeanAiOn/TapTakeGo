@@ -80,9 +80,9 @@ class AIState:
         self.frame_cond = threading.Condition(self.lock)
         self.person_frame_cond = threading.Condition(self.lock)
         self.running = True
-        self.camera_source = 3  # Default 3 for Camo Phone Camera (Shelf / Products)
+        self.camera_source = 1  # Default 1 for Iriun Webcam #1 (Shelf / Products)
         self.dual_cam = False
-        self.person_source = 0  # Default 0 for Laptop / Overview Camera (Customer Re-ID)
+        self.person_source = 0  # Default 0 for Webcam Laptop (Customer Re-ID)
         self.model_mode = "both"  # "both", "products", "person"
         self.conf_threshold = 0.35
         self.imgsz = 640
@@ -794,7 +794,7 @@ class ThreadedCapture:
 
 
 def open_capture(source, backend='auto'):
-    """Safe camera capture checking actual frames (handles Camo virtual camera)."""
+    """Safe camera capture checking actual frames (handles Iriun Webcam & Laptop Webcam)."""
     live = isinstance(source, int)
     backends = {'dshow': cv2.CAP_DSHOW, 'msmf': cv2.CAP_MSMF}
     attempts = [backends[backend]] if backend != 'auto' else [cv2.CAP_DSHOW, cv2.CAP_MSMF]
@@ -979,7 +979,7 @@ def camera_inference_loop():
         if cap is None or not cap.isOpened():
             placeholder = create_no_camera_frame(
                 "KHONG THE KET NOI CAMERA",
-                f"Kiem tra app Camo tren dien thoai (Camera source {current_source})"
+                f"Kiem tra Iriun Webcam hoac Webcam Laptop (SRC {current_source})"
             )
             encode_and_store_frame(placeholder, [], False, 0.0)
             time.sleep(1.0)
@@ -1306,7 +1306,7 @@ def draw_badge(img, text, x, y, bg_color, text_color):
 def draw_hud(frame, fps, prod_count, customer_present, device, source):
     h, w = frame.shape[:2]
     cv2.rectangle(frame, (0, 0), (w, 28), (20, 20, 25), -1)
-    cv2.putText(frame, f"CAMO AI VISION (SRC {source})", (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 220, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, f"TAP TAKE GO AI VISION (SRC {source})", (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 220, 255), 2, cv2.LINE_AA)
     info_str = f"FPS: {fps:.1f} | Dev: {device} | SP: {prod_count}"
     cv2.putText(frame, info_str, (w - 240, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 220, 220), 1, cv2.LINE_AA)
     if customer_present:
@@ -1548,9 +1548,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 def main():
-    parser = argparse.ArgumentParser(description="Tap Take Go Camera AI Service (Camo Phone Camera)")
+    parser = argparse.ArgumentParser(description="Tap Take Go Camera AI Service (Iriun Webcam & Laptop Webcam)")
     parser.add_argument('--port', type=int, default=5001, help='Port to serve video feed (default 5001)')
-    parser.add_argument('--source', default='3', help='Camera index (default 3 for Camo Phone App)')
+    parser.add_argument('--source', default='1', help='Camera index (default 1 for Iriun Webcam #1)')
     parser.add_argument('--device', default='0', help='CUDA device number (0) or cpu')
     parser.add_argument('--mode', default='both', choices=['both', 'products', 'person'], help='Inference mode')
     parser.add_argument('--imgsz', type=int, default=640, help='Inference image size')
@@ -1574,8 +1574,9 @@ def main():
 
     server = ThreadedHTTPServer(('0.0.0.0', args.port), RequestHandler)
     print("=" * 65, flush=True)
-    print(f"  TAP TAKE GO - CAMO CAMERA AI SERVICE RUNNING", flush=True)
-    print(f"  Camera Source:     {state.camera_source} (Camo App)")
+    print(f"  TAP TAKE GO - IRIUN / LAPTOP CAMERA AI SERVICE RUNNING", flush=True)
+    print(f"  Shelf Camera:      SRC {state.camera_source} (Iriun Webcam / Laptop)")
+    print(f"  Person Camera:     SRC {state.person_source} (dual_cam={state.dual_cam})")
     print(f"  Inference Device:  {state.device} (CUDA: {torch.cuda.is_available()})")
     print(f"  Live Video Stream: http://127.0.0.1:{args.port}/video_feed")
     print("=" * 65, flush=True)

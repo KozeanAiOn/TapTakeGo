@@ -103,10 +103,9 @@ export default function AdminAiCameraTab({
               onChange={(e) => setAiConfigForm((p) => ({ ...p, source: Number(e.target.value) }))}
               className="bg-slate-800 border border-slate-700 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
             >
-              <option value={1}>⭐ Camera 1: App CAMO / USB</option>
-              <option value={0}>Camera 0: Webcam Laptop</option>
-              <option value={2}>Camera 2</option>
-              <option value={3}>Camera 3</option>
+              <option value={1}>Iriun Webcam #1 (Điện thoại 1)</option>
+              <option value={2}>Iriun Webcam #2 (Điện thoại 2)</option>
+              <option value={0}>Webcam Laptop</option>
             </select>
           </div>
 
@@ -118,10 +117,9 @@ export default function AdminAiCameraTab({
                 onChange={(e) => setAiConfigForm((p) => ({ ...p, person_source: Number(e.target.value) }))}
                 className="bg-slate-800 border border-amber-500/40 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
               >
-                <option value={0}>⭐ Camera 0: Webcam Laptop</option>
-                <option value={1}>Camera 1: App CAMO / USB</option>
-                <option value={2}>Camera 2</option>
-                <option value={3}>Camera 3</option>
+                <option value={0}>Webcam Laptop</option>
+                <option value={1}>Iriun Webcam #1 (Điện thoại 1)</option>
+                <option value={2}>Iriun Webcam #2 (Điện thoại 2)</option>
               </select>
             </div>
           )}

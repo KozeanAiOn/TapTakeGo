@@ -36,7 +36,7 @@ function persistAiState() {
 let aiConfig = {
   host: process.env.AI_SERVICE_HOST || '127.0.0.1',
   port: Number(process.env.AI_SERVICE_PORT) || 5001,
-  source: 1, // Shelf / Product camera (Camo)
+  source: 1, // Shelf / Product camera (Iriun Webcam #1)
   dual_cam: false,
   person_source: 0, // Dedicated Customer Re-ID camera (Laptop / Overview)
   device: '0',

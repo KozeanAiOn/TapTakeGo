@@ -152,7 +152,7 @@ export default function AdminPortal() {
   const [editingAiCustomerId, setEditingAiCustomerId] = useState(null);
   const [aiCustomerNameInput, setAiCustomerNameInput] = useState('');
   const [aiConfigForm, setAiConfigForm] = useState({
-    source: 1, // Camera 1: Camo (Kệ hàng / Vật phẩm)
+    source: 1, // Camera 1: Iriun Webcam #1 (Kệ hàng / Vật phẩm)
     dual_cam: true,
     person_source: 0, // Camera 0: Webcam Laptop (Nhận diện khách)
     mode: 'both',
@@ -1658,7 +1658,7 @@ export default function AdminPortal() {
                 <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-blue-500/10 pointer-events-none blur-3xl rounded-full" />
                 <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                   <div>
-                    <div className="flex items-center gap-2.5 mb-2">
+                    <div className="flex items-center gap-2.5">
                       <span className="px-2.5 py-1 bg-blue-500/30 text-blue-300 border border-blue-400/40 rounded-xl text-xs font-mono font-bold tracking-wider">
                         {currentShelf.id}
                       </span>
@@ -1666,9 +1666,6 @@ export default function AdminPortal() {
                         {currentShelf.name} — MA TRẬN 3x3 CẢM BIẾN CÂN
                       </h2>
                     </div>
-                    <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                      💡 <strong>Mô hình định danh 1:1:</strong> Mỗi ô trong ma trận 3x3 đại diện cho 1 chiếc cân Loadcell vật lý (Node ID). Bạn chỉ cần cấu hình sản phẩm và khối lượng chuẩn (g) ở chiếc cân đó để cân nặng và số lượng không bao giờ bị hiểu nhầm!
-                    </p>
                   </div>
 
                   <div className="flex items-center gap-3 flex-wrap">
