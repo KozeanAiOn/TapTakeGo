@@ -1,6 +1,6 @@
 import express from 'express';
 import store from '../db/store.js';
-import { requireAdmin } from '../utils/security.js';
+import { requireAdmin, requireDeviceOrAdmin } from '../utils/security.js';
 import {
   emitRealtime,
   handleAbsoluteWeightReading,
@@ -58,8 +58,10 @@ async function handleSensorReadingRequest(req, res) {
   return res.json(result);
 }
 
-router.post('/sensor-reading', handleSensorReadingRequest);
-router.post('/weight', handleSensorReadingRequest);
+const guardHardwareDevice = requireDeviceOrAdmin(() => store.data.settings?.device_api_key);
+
+router.post('/sensor-reading', guardHardwareDevice, handleSensorReadingRequest);
+router.post('/weight', guardHardwareDevice, handleSensorReadingRequest);
 
 // System & sensor health status endpoint (for AdminPortal alerts & IT-19 verification)
 router.get('/health', (req, res) => {
@@ -70,7 +72,7 @@ router.get('/health', (req, res) => {
 });
 
 // Report sensor or camera offline/online health event
-router.post('/sensor-status', (req, res) => {
+router.post('/sensor-status', guardHardwareDevice, (req, res) => {
   const { source = 'loadcell', slot_id = null, status = 'OFFLINE', reason = '' } = req.body || {};
   const alert = reportDeviceHealth({ source, slotId: slot_id, status, reason });
   res.json({

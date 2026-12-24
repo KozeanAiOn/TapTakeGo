@@ -1,7 +1,7 @@
 import express from 'express';
 import store from '../db/store.js';
 import { getActiveCart, getUserActiveCart, getAllActiveCarts, handleCustomerAtGate, emitRealtime } from '../services/cartService.js';
-import { requireAuth } from '../utils/security.js';
+import { requireAuth, sanitizePublicCart } from '../utils/security.js';
 
 const router = express.Router();
 
@@ -15,9 +15,10 @@ router.get('/', requireAuth, (req, res) => {
   res.json({ success: true, data: cart });
 });
 
-// Get all active carts in store (used by Kiosk display)
+// Get all active carts in store (used by Kiosk display - strip PII for non-admin callers)
 router.get('/active-carts', (req, res) => {
-  const carts = getAllActiveCarts();
+  const isAdmin = req.auth?.role === 'admin';
+  const carts = getAllActiveCarts().map((c) => (isAdmin ? c : sanitizePublicCart(c)));
   res.json({ success: true, data: carts });
 });
 
@@ -43,6 +44,7 @@ router.post('/clear', requireAuth, (req, res) => {
   const cart = userId ? getUserActiveCart(userId) : getActiveCart();
   if (cart) {
     cart.status = 'Cancelled';
+    cart.vietQR = null;
     cart.updated_at = new Date().toISOString();
     store.saveData();
     emitRealtime('cart_updated', cart);

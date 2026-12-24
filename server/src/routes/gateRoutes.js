@@ -2,12 +2,13 @@ import express from 'express';
 import store from '../db/store.js';
 import { processScan, getGateState, normalizeUID, resetCooldown } from '../services/gateService.js';
 import { emitRealtime } from '../services/cartService.js';
-import { hashPassword, requireAdmin } from '../utils/security.js';
+import { hashPassword, requireAdmin, requireDeviceOrAdmin } from '../utils/security.js';
 
 const router = express.Router();
+const guardHardwareDevice = requireDeviceOrAdmin(() => store.data.settings?.device_api_key);
 
 // 1. Scan RFID Card (Supports { uid, source } or { rfid_card_id })
-router.post('/scan', async (req, res) => {
+router.post('/scan', guardHardwareDevice, async (req, res) => {
   try {
     const uid = req.body.uid || req.body.rfid_card_id || req.body.card_id;
     const source = req.body.source || 'RFID';
@@ -145,8 +146,8 @@ router.delete('/customers/:id', requireAdmin, (req, res) => {
   }
 });
 
-// 6. Reset cooldown for testing
-router.post('/reset-cooldown', (req, res) => {
+// 6. Reset cooldown (Admin only)
+router.post('/reset-cooldown', requireAdmin, (req, res) => {
   const { uid } = req.body || {};
   resetCooldown(uid || null);
   return res.json({ ok: true, message: uid ? `Đã đặt lại bộ đếm cho ${uid}` : 'Đã xóa bộ đếm toàn bộ thẻ' });

@@ -5,12 +5,18 @@ import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
 import store from '../db/store.js';
-import { requireAdmin } from '../utils/security.js';
+import {
+  requireAdmin,
+  requireAdminOrQueryToken,
+  requireDeviceOrAdmin,
+  isPrivateOrTailscaleHost
+} from '../utils/security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const router = express.Router();
+const guardHardwareDevice = requireDeviceOrAdmin(() => store.data.settings?.device_api_key);
 
 let aiProcess = null;
 // Persist AI customer bindings in store.data.aiState so pm2 restarts preserve active tracking
@@ -336,7 +342,7 @@ router.get('/status', async (req, res) => {
 });
 
 // 1b. CONFIGURE REMOTE CAMERA AI HOST (e.g. Raspberry Pi points to GPU Laptop over Tailscale)
-router.post('/remote-host', async (req, res) => {
+router.post('/remote-host', guardHardwareDevice, async (req, res) => {
   const { host, port } = req.body || {};
   let cleanHost = String(host || '').trim();
   if (!cleanHost || cleanHost === 'auto') {
@@ -347,9 +353,19 @@ router.post('/remote-host', async (req, res) => {
       .replace(/^::ffff:/, '');
   }
   if (cleanHost === '::1') cleanHost = '127.0.0.1';
+  if (!isPrivateOrTailscaleHost(cleanHost)) {
+    return res.status(400).json({
+      success: false,
+      message: 'Chỉ cho phép địa chỉ Camera AI thuộc mạng nội bộ (LAN / localhost / Tailscale).'
+    });
+  }
   aiConfig.host = cleanHost || '127.0.0.1';
   if (port !== undefined && !Number.isNaN(Number(port))) {
-    aiConfig.port = Number(port);
+    const p = Number(port);
+    if (p < 1024 || p > 65535) {
+      return res.status(400).json({ success: false, message: 'Cổng Camera AI không hợp lệ (1024-65535).' });
+    }
+    aiConfig.port = p;
   }
   const liveStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
   console.log(`[AI Vision] Configured AI service target -> http://${aiConfig.host}:${aiConfig.port} (online=${Boolean(liveStats)})`);
@@ -624,23 +640,23 @@ function proxyAiGet(req, res, targetPath, errLabel) {
   proxyReq.end();
 }
 
-// 5. PROXY VIDEO FEED (Shelf / Primary)
-router.get('/video_feed', (req, res) => {
+// 5. PROXY VIDEO FEED (Shelf / Primary - Admin only)
+router.get('/video_feed', requireAdminOrQueryToken, (req, res) => {
   proxyAiGet(req, res, '/video_feed', 'Camera stream unavailable');
 });
 
-// 5b. PROXY PERSON VIDEO FEED (Dual-Cam Person Re-ID)
-router.get('/video_feed_person', (req, res) => {
+// 5b. PROXY PERSON VIDEO FEED (Dual-Cam Person Re-ID - Admin only)
+router.get('/video_feed_person', requireAdminOrQueryToken, (req, res) => {
   proxyAiGet(req, res, '/video_feed_person', 'Person camera stream unavailable');
 });
 
-// 6. PROXY SNAPSHOT (Shelf / Primary)
-router.get('/snapshot', (req, res) => {
+// 6. PROXY SNAPSHOT (Shelf / Primary - Admin only)
+router.get('/snapshot', requireAdminOrQueryToken, (req, res) => {
   proxyAiGet(req, res, '/snapshot', 'Camera snapshot unavailable');
 });
 
-// 6b. PROXY PERSON SNAPSHOT
-router.get('/snapshot_person', (req, res) => {
+// 6b. PROXY PERSON SNAPSHOT (Admin only)
+router.get('/snapshot_person', requireAdminOrQueryToken, (req, res) => {
   proxyAiGet(req, res, '/snapshot_person', 'Person camera snapshot unavailable');
 });
 

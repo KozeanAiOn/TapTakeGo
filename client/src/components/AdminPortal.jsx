@@ -1,10 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch, formatVND, socket, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
+import {
+  apiFetch,
+  getAuthToken,
+  resolveApiUrl,
+  formatVND,
+  socket,
+  resolveImageUrl,
+  PRODUCT_PLACEHOLDER_IMAGE
+} from '../services/api';
 import RfidRegisterModal from './RfidRegisterModal';
 import AdminDashboardTab from './admin/AdminDashboardTab';
 import AdminProductsTab from './admin/AdminProductsTab';
 import AdminOrdersTab from './admin/AdminOrdersTab';
 import AdminSettingsTab from './admin/AdminSettingsTab';
+import AdminCustomersTab from './admin/AdminCustomersTab';
+import AdminRfidGateTab from './admin/AdminRfidGateTab';
+import AdminAiCameraTab from './admin/AdminAiCameraTab';
 import { 
   LayoutDashboard, 
   Package, 
@@ -174,6 +185,7 @@ export default function AdminPortal() {
     bank_account: '',
     account_name: '',
     sepay_token: '',
+    device_api_key: '',
     store_name: '',
     address: '',
     demo_mode_enabled: false
@@ -738,6 +750,31 @@ export default function AdminPortal() {
     }
   };
 
+  const handleExportGateCsv = async () => {
+    try {
+      const token = getAuthToken();
+      const resp = await fetch(resolveApiUrl('/gate/export.csv'), {
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.message || `Lỗi xuất CSV (${resp.status})`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'tap-take-go-gate-history.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showNotice('Đã xuất lịch sử quẹt thẻ CSV!');
+    } catch (err) {
+      alert(err.message || 'Không thể xuất file CSV');
+    }
+  };
+
   const fetchProducts = async () => {
     try {
       const res = await apiFetch('/products');
@@ -903,7 +940,7 @@ export default function AdminPortal() {
                 slotState.weight = weightVal;
                 slotState.stable = isStable;
                 slotState.at = now;
-                socket.emit('sensor_reading', payload);
+                socket.emit('sensor_reading', { ...payload, token: getAuthToken() });
               } else if (!inFlight) {
                 inFlight = true;
                 slotState.weight = weightVal;
@@ -2004,1130 +2041,65 @@ export default function AdminPortal() {
 
       {/* TAB 6: CUSTOMERS MONITORING & ACCOUNT DIRECTORY */}
       {activeTab === 'customers' && (
-        <div className="space-y-6">
-          {/* Top Header Card */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Users className="w-5 h-5 text-blue-600" />
-              Khách hàng &amp; Tài khoản
-            </h3>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={() => setShowAddAccountModal(true)}
-                className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition flex items-center gap-1.5 shadow-sm active:scale-[0.99]"
-              >
-                <UserPlus className="w-4 h-4" /> Tạo tài khoản
-              </button>
-
-              <span className="text-xs font-semibold px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1.5 tabular-nums">
-                <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                {customers.filter((c) => c.is_in_store).length} trong cửa hàng
-              </span>
-
-              <button
-                onClick={fetchCustomers}
-                className="p-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-700 transition"
-                title="Làm mới"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* 1. IN-STORE CUSTOMERS TILES (CURRENTLY IN STORE & ITEMS TAKEN) */}
-          {(() => {
-            const inStoreCustomers = customers.filter((c) => c.is_in_store);
-            return (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
-                    <DoorOpen className="w-5 h-5 text-emerald-600" />
-                    Khách Đang Trong Cửa Hàng ({inStoreCustomers.length})
-                  </h4>
-                  <span className="text-xs text-slate-500">
-                    Bấm vào tên khách hàng để xem chi tiết giỏ hàng, lịch sử ra vào, thanh toán & khiếu nại
-                  </span>
-                </div>
-
-                {inStoreCustomers.length === 0 ? (
-                  <div className="bg-white rounded-3xl p-8 border border-dashed border-slate-300 text-center text-sm text-slate-500">
-                    Hiện tại chưa có khách hàng nào đang ở trong cửa hàng.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                    {inStoreCustomers.map((c) => {
-                      const cart = c.current_cart;
-                      const aiHeldItems = (aiState.recent_interactions || []).filter(
-                        (ev) =>
-                          ev.display_name &&
-                          c.name &&
-                          ev.display_name.toLowerCase().trim() === c.name.toLowerCase().trim()
-                      );
-
-                      return (
-                        <div
-                          key={c._id}
-                          className="bg-white rounded-3xl p-5 border-2 border-emerald-400/80 ring-2 ring-emerald-400/15 shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
-                        >
-                          <div>
-                            <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-black text-base shrink-0">
-                                  {c.name.charAt(0)}
-                                </div>
-                                <div className="min-w-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => openCustomerDetail(c)}
-                                    className="font-black text-slate-900 hover:text-blue-600 text-base text-left truncate block max-w-full underline-offset-2 hover:underline"
-                                    title="Bấm để xem chi tiết khách hàng"
-                                  >
-                                    {c.name}
-                                  </button>
-                                  <p className="text-[11px] text-slate-500 font-mono truncate">
-                                    SĐT: {c.phone_number} • {c.rfid_card_id}
-                                  </p>
-                                </div>
-                              </div>
-
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 shrink-0">
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
-                                Trong Shop
-                              </span>
-                            </div>
-
-                            {/* Items picked up */}
-                            <div className="my-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-2">
-                              <div className="flex items-center justify-between text-xs">
-                                <span className="font-bold text-slate-700 flex items-center gap-1.5">
-                                  <Package className="w-3.5 h-3.5 text-blue-600" /> Món Đã Lấy
-                                </span>
-                                {cart?.items?.length > 0 && (
-                                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                                    {cart.items.reduce((s, i) => s + i.quantity, 0)} món
-                                  </span>
-                                )}
-                              </div>
-
-                              {cart && cart.items && cart.items.length > 0 ? (
-                                <div className="space-y-1.5">
-                                  <div className="divide-y divide-slate-200/60 max-h-32 overflow-y-auto pr-1">
-                                    {cart.items.map((item, idx) => (
-                                      <div key={idx} className="py-1.5 flex items-center justify-between text-xs">
-                                        <span className="font-semibold text-slate-800 truncate pr-2">
-                                          • {item.name} <span className="text-slate-500 font-mono">(x{item.quantity})</span>
-                                        </span>
-                                        <span className="font-bold text-blue-600 font-mono shrink-0">{formatVND(item.subtotal)}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                  <div className="pt-1.5 border-t border-slate-200 flex justify-between items-center text-xs font-bold">
-                                    <span className="text-slate-600">Tạm tính:</span>
-                                    <span className="text-sm text-blue-700 font-black font-mono">{formatVND(cart.total_amount)}</span>
-                                  </div>
-                                </div>
-                              ) : aiHeldItems.length > 0 ? (
-                                <div className="space-y-1">
-                                  <p className="text-[11px] font-semibold text-amber-700">Camera AI đang nhận diện cầm:</p>
-                                  {aiHeldItems.map((ev, idx) => (
-                                    <div key={idx} className="text-xs font-bold text-slate-800 bg-amber-50 px-2 py-1 rounded-lg border border-amber-200">
-                                      • {ev.product} ({ev.action || 'Có cầm'})
-                                    </div>
-                                  ))}
-                                </div>
-                              ) : (
-                                <p className="text-xs text-slate-400 italic">Khách chưa lấy món nào.</p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
-                            <span className="text-slate-500">
-                              {(c.complaints || []).filter((cm) => cm.status !== 'Resolved').length > 0 ? (
-                                <span className="text-rose-600 font-bold">
-                                  {(c.complaints || []).filter((cm) => cm.status !== 'Resolved').length} khiếu nại mới
-                                </span>
-                              ) : (
-                                <span>{c.total_orders_count} đơn • {(c.gate_visits || []).length} lượt ra/vào</span>
-                              )}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => openCustomerDetail(c)}
-                              className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-xl transition flex items-center gap-1"
-                            >
-                              <FileText className="w-3.5 h-3.5" /> Chi tiết
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {/* 2. MASTER ACCOUNT & PASSWORD DIRECTORY TABLE */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between mb-4">
-              <h4 className="font-bold text-slate-900 text-base flex items-center gap-2">
-                <Key className="w-5 h-5 text-indigo-600" />
-                Tất Cả Khách Hàng & Tài Khoản Hệ Thống ({allAccounts.length || customers.length + 1} tài khoản)
-              </h4>
-              <span className="text-xs text-slate-500">
-                Bấm vào tên khách hàng để xem chi tiết • Quản lý <code>quanly1</code> có quyền tra cứu & đổi mật khẩu
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-100 text-slate-800 uppercase font-bold text-[11px]">
-                  <tr>
-                    <th className="p-3 rounded-l-xl">Họ Và Tên</th>
-                    <th className="p-3">Tên Đăng Nhập / SĐT</th>
-                    <th className="p-3">Mật Khẩu</th>
-                    <th className="p-3">Mã Thẻ RFID</th>
-                    <th className="p-3">Vai Trò</th>
-                    <th className="p-3">Tình Trạng</th>
-                    <th className="p-3 rounded-r-xl text-right">Thao Tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {allAccounts.map((acc) => {
-                    const isAdmin = acc.role === 'admin';
-                    const matchedCustomer = !isAdmin ? customers.find((c) => c._id === acc._id) : null;
-                    return (
-                      <tr key={acc._id} className="hover:bg-slate-50/80 transition">
-                        <td className="p-3">
-                          <div className="flex items-center gap-2.5">
-                            <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold text-xs ${
-                              isAdmin ? 'bg-indigo-100 text-indigo-700' : 'bg-blue-100 text-blue-700'
-                            }`}>
-                              {acc.name ? acc.name.charAt(0) : 'U'}
-                            </div>
-                            {matchedCustomer ? (
-                              <button
-                                type="button"
-                                onClick={() => openCustomerDetail(matchedCustomer)}
-                                className="font-bold text-slate-900 hover:text-blue-600 hover:underline text-left"
-                                title="Xem chi tiết khách hàng"
-                              >
-                                {acc.name}
-                              </button>
-                            ) : (
-                              <span className="font-bold text-slate-900">{acc.name}</span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="p-3 font-mono font-bold text-blue-600 text-xs">
-                          {acc.username || acc.phone_number}
-                        </td>
-
-                        <td className="p-3">
-                          <span
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
-                              acc.has_password === false
-                                ? 'bg-amber-50 text-amber-700 border-amber-200'
-                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            }`}
-                          >
-                            <ShieldCheck className="w-3.5 h-3.5" />
-                            {acc.has_password === false ? 'Chưa đặt' : 'Đã mã hóa (scrypt)'}
-                          </span>
-                        </td>
-
-                        <td className="p-3 font-mono font-bold text-slate-700 text-xs">
-                          {acc.rfid_card_id}
-                        </td>
-
-                        <td className="p-3">
-                          <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            isAdmin
-                              ? 'bg-indigo-100 text-indigo-800 border border-indigo-200'
-                              : 'bg-slate-100 text-slate-700'
-                          }`}>
-                            {isAdmin ? <Shield className="w-3 h-3 text-indigo-600" /> : <Users className="w-3 h-3" />}
-                            {isAdmin ? 'Quản Lý' : 'Khách Hàng'}
-                          </span>
-                        </td>
-
-                        <td className="p-3">
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                            acc.is_in_store
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 animate-pulse'
-                              : 'bg-slate-100 text-slate-500'
-                          }`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${acc.is_in_store ? 'bg-emerald-500' : 'bg-slate-400'}`} />
-                            {acc.is_in_store ? 'Trong shop' : 'Ngoài shop'}
-                          </span>
-                        </td>
-
-                        <td className="p-3 text-right space-x-1.5">
-                          <button
-                            onClick={() => handleResetUserPassword(acc._id, acc.name)}
-                            className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold transition inline-flex items-center gap-1"
-                            title="Đổi mật khẩu tài khoản này"
-                          >
-                            <Key className="w-3 h-3" /> Đổi MK
-                          </button>
-
-                          {!isAdmin && (
-                            <button
-                              onClick={() => handleDeleteUser(acc._id, acc.name)}
-                              className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition inline-flex items-center"
-                              title="Xóa tài khoản"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-        </div>
+        <AdminCustomersTab
+          customers={customers}
+          allAccounts={allAccounts}
+          aiState={aiState}
+          setShowAddAccountModal={setShowAddAccountModal}
+          fetchCustomers={fetchCustomers}
+          openCustomerDetail={openCustomerDetail}
+          handleResetUserPassword={handleResetUserPassword}
+          handleDeleteUser={handleDeleteUser}
+        />
       )}
 
-      {/* ======================================================== */}
-      {/* TAB: RFID GATE & CARD MANAGEMENT (INTEGRATED TAP GATE)   */}
-      {/* ======================================================== */}
+      {/* TAB 7: RFID GATE & CARD MANAGEMENT */}
       {activeTab === 'rfid_gate' && (
-        <div className="space-y-6">
-          {/* Top Control Bar */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-                  <Radio className="w-4 h-4" />
-                </div>
-                <h2 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
-                  <span>Cổng RFID</span>
-                  <span className="text-[11px] bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold px-2 py-0.5 rounded-full">
-                    Vào / Ra tự động
-                  </span>
-                </h2>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-              {/* Web Serial Connect Button */}
-              {rfidPortConnected ? (
-                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-300 px-3.5 py-2 rounded-2xl text-xs font-bold text-emerald-800">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping"></span>
-                  <span>ESP32 RFID Đang Kết Nối (115200 baud)</span>
-                  <button
-                    onClick={disconnectRfidSerial}
-                    className="ml-2 px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-xl transition"
-                  >
-                    Ngắt kết nối
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={connectRfidSerial}
-                  disabled={rfidPortConnecting}
-                  className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-bold transition shadow-sm"
-                >
-                  <Radio className="w-4 h-4" />
-                  <span>{rfidPortConnecting ? 'Đang kết nối COM...' : 'Kết Nối Đầu Đọc RFID USB'}</span>
-                </button>
-              )}
-
-              {/* Quick CSV Export */}
-              <a
-                href="/api/gate/export.csv"
-                download="tap-take-go-gate-history.csv"
-                className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-2xl text-xs font-bold transition border border-slate-200 flex items-center gap-1.5"
-              >
-                <FileText className="w-4 h-4" /> Xuất CSV
-              </a>
-            </div>
-          </div>
-
-          {rfidError && (
-            <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl text-xs font-semibold flex items-center justify-between">
-              <span>⚠️ {rfidError}</span>
-              <button onClick={() => setRfidError('')} className="font-bold underline ml-2">Đóng</button>
-            </div>
-          )}
-
-          {/* 4 Stat Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
-                ↘
-              </div>
-              <div>
-                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Lượt Quét Vào Hôm Nay</p>
-                <p className="text-2xl font-black text-slate-900 mt-0.5">
-                  {gateData.events?.filter((e) => e.mode === 'ENTRY' && e.result === 'GRANTED').length || 0}
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold">
-                ↗
-              </div>
-              <div>
-                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Lượt Quét Ra Hôm Nay</p>
-                <p className="text-2xl font-black text-slate-900 mt-0.5">
-                  {gateData.events?.filter((e) => e.mode === 'EXIT' && e.result === 'GRANTED').length || 0}
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center font-bold">
-                <Users className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Khách Đang Trong Cửa Hàng</p>
-                <p className="text-2xl font-black text-amber-600 mt-0.5">
-                  {gateData.counts?.inside || 0}
-                </p>
-              </div>
-            </div>
-
-            <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex items-center gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-purple-100 text-purple-700 flex items-center justify-center font-bold">
-                <CreditCard className="w-6 h-6" />
-              </div>
-              <div>
-                <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Thẻ RFID Đã Đăng Ký</p>
-                <p className="text-2xl font-black text-slate-900 mt-0.5">
-                  {gateData.customers?.length || 0}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* 2-Column Grid: Left (Last Scan & Events) | Right (Customer Cards Directory) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left 5 Cols: Last Scan & Real-time Log */}
-            <div className="lg:col-span-5 space-y-6">
-              {/* Last Scan Result Card */}
-              <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-blue-600 animate-pulse" />
-                    <span>Lần Quét Gần Nhất (Ai Đã Vào/Ra)</span>
-                  </h3>
-                  {rfidLastScan && (
-                    <span className={`px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider ${
-                      (rfidLastScan.mode === 'ENTRY' || rfidLastScan.event?.mode === 'ENTRY' || rfidLastScan.type === 'ENTRY')
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                        : (rfidLastScan.mode === 'EXIT' || rfidLastScan.event?.mode === 'EXIT' || rfidLastScan.type === 'EXIT')
-                        ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                        : (rfidLastScan.mode === 'EXIT_CHECKOUT' || rfidLastScan.type === 'EXIT_CHECKOUT')
-                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                        : 'bg-slate-100 text-slate-700'
-                    }`}>
-                      {(rfidLastScan.mode === 'ENTRY' || rfidLastScan.event?.mode === 'ENTRY' || rfidLastScan.type === 'ENTRY')
-                        ? '🟢 VỪA VÀO CỬA HÀNG'
-                        : (rfidLastScan.mode === 'EXIT' || rfidLastScan.event?.mode === 'EXIT' || rfidLastScan.type === 'EXIT')
-                        ? '🔵 VỪA RA CỬA HÀNG'
-                        : (rfidLastScan.mode === 'EXIT_CHECKOUT' || rfidLastScan.type === 'EXIT_CHECKOUT')
-                        ? '🟡 ĐANG THANH TOÁN KIOSK'
-                        : 'THẺ ĐÃ QUÉT'}
-                    </span>
-                  )}
-                </div>
-
-                {rfidLastScan ? (
-                  <div className="p-5 rounded-2xl bg-gradient-to-br from-slate-50 to-blue-50/40 border border-slate-200 space-y-4">
-                    <div className="flex items-center gap-4">
-                      <div className={`w-14 h-14 rounded-2xl flex items-center justify-center font-black text-2xl shadow-sm ${
-                        (rfidLastScan.mode === 'ENTRY' || rfidLastScan.event?.mode === 'ENTRY' || rfidLastScan.type === 'ENTRY')
-                          ? 'bg-emerald-500 text-white'
-                          : 'bg-blue-600 text-white'
-                      }`}>
-                        {(rfidLastScan.user?.name || rfidLastScan.event?.customerName || 'K')[0]}
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-xs text-slate-500 font-bold uppercase tracking-wider">Khách Hàng</p>
-                        <h4 className="text-xl font-black text-slate-900 leading-tight">
-                          {rfidLastScan.user?.name || rfidLastScan.event?.customerName || 'Khách Thẻ Mới'}
-                        </h4>
-                        <div className="flex flex-wrap items-center gap-2 mt-1">
-                          <span className="font-mono text-xs px-2.5 py-0.5 bg-white border border-slate-200 rounded-md font-bold text-slate-700">
-                            UID: {rfidLastScan.event?.uid || rfidLastScan.user?.rfid_card_id || '—'}
-                          </span>
-                          {rfidLastScan.user?.phone_number && (
-                            <span className="text-xs text-slate-500 font-semibold">
-                              SĐT: {rfidLastScan.user.phone_number}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pt-3 border-t border-slate-200/80 text-xs space-y-2">
-                      <div className="p-3 bg-white rounded-xl border border-slate-200">
-                        <p className="text-slate-500 font-medium">Thông báo trạng thái:</p>
-                        <p className="font-bold text-slate-900 text-sm mt-0.5">
-                          {rfidLastScan.notice || rfidLastScan.message || 'Quét thẻ thành công.'}
-                        </p>
-                      </div>
-
-                      {rfidLastScan.cart && (
-                        <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-blue-900 flex items-center justify-between">
-                          <div>
-                            <p className="text-[11px] font-bold uppercase text-blue-700">Giỏ Hàng Tự Động</p>
-                            <p className="font-bold">Mã Đơn: #{rfidLastScan.cart.order_code} ({rfidLastScan.cart.items?.length || 0} sản phẩm)</p>
-                          </div>
-                          <p className="text-base font-black text-blue-700">
-                            {formatVND(rfidLastScan.cart.total_amount || 0)}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-center py-10 text-slate-400 text-xs">
-                    <Radio className="w-10 h-10 mx-auto mb-2 text-blue-400 opacity-60 animate-pulse" />
-                    <p className="font-bold text-slate-600 text-sm">Chưa có lượt quét thẻ nào</p>
-                    <p className="mt-1">Đưa thẻ RFID vào đầu đọc để ghi nhận lượt vào/ra.</p>
-                  </div>
-                )}
-              </div>
-
-              {/* Real-time Events Log */}
-              <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                    Nhật Ký Quẹt Thẻ ({gateData.events?.length || 0})
-                  </h3>
-                  <div className="flex items-center gap-3">
-                    <button onClick={fetchGateState} className="text-xs text-blue-600 font-bold hover:underline flex items-center gap-1">
-                      <RefreshCw className="w-3.5 h-3.5" /> Làm mới
-                    </button>
-                    <button
-                      onClick={handleClearGateEvents}
-                      disabled={!gateData.events || gateData.events.length === 0}
-                      className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-600 text-xs font-bold flex items-center gap-1 transition"
-                      title="Xóa nhật ký quẹt thẻ"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> Xóa
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
-                  {(!gateData.events || gateData.events.length === 0) ? (
-                    <p className="text-xs text-slate-400 text-center py-8">Chưa có lịch sử sự kiện.</p>
-                  ) : (
-                    gateData.events.slice(0, 20).map((evt) => (
-                      <div key={evt.id} className="p-3 bg-slate-50 rounded-2xl border border-slate-100 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2.5">
-                          <span className={`w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs ${
-                            evt.mode === 'ENTRY' ? 'bg-emerald-100 text-emerald-700' : 'bg-blue-100 text-blue-700'
-                          }`}>
-                            {evt.mode === 'ENTRY' ? '↘' : '↗'}
-                          </span>
-                          <div>
-                            <p className="font-bold text-slate-900">{evt.customerName || 'Thẻ Lạ'}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">UID: {evt.uid} • {evt.source}</p>
-                          </div>
-                        </div>
-
-                        <div className="text-right">
-                          <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] ${
-                            evt.result === 'GRANTED' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                          }`}>
-                            {evt.result === 'GRANTED' ? (evt.mode === 'ENTRY' ? 'VÀO' : 'RA') : 'TỪ CHỐI'}
-                          </span>
-                          <p className="text-[10px] text-slate-400 mt-0.5">
-                            {new Date(evt.time).toLocaleTimeString('vi-VN')}
-                          </p>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {/* Right 7 Cols: Customer & RFID Directory */}
-            <div className="lg:col-span-7 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-4">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider">
-                    Danh Sách Thẻ RFID & Khách Hàng ({gateData.customers?.length || 0})
-                  </h3>
-                  <p className="text-xs text-slate-500">Mỗi thẻ được định danh 1:1 với khách hàng và tự động mở cổng.</p>
-                </div>
-
-                <div className="flex items-center gap-2 w-full sm:w-auto">
-                  <input
-                    type="text"
-                    placeholder="Tìm tên, SĐT, UID..."
-                    value={gateSearchQuery}
-                    onChange={(e) => setGateSearchQuery(e.target.value)}
-                    className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs w-full sm:w-44 focus:outline-none focus:border-blue-500"
-                  />
-                  <button
-                    onClick={() => setShowAddCardModal(true)}
-                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Thêm Thẻ
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                      <th className="py-2.5 px-3">Khách Hàng</th>
-                      <th className="py-2.5 px-3">Mã UID RFID</th>
-                      <th className="py-2.5 px-3">Trạng Thái</th>
-                      <th className="py-2.5 px-3 text-right">Thao Tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 text-xs">
-                    {gateData.customers
-                      ?.filter((c) =>
-                        [c.name, c.uid, c.phone_number, c.note].join(' ').toLowerCase().includes(gateSearchQuery.toLowerCase())
-                      )
-                      .map((c) => (
-                        <tr key={c.id} className="hover:bg-slate-50/80 transition">
-                          <td className="py-3 px-3">
-                            <p className="font-bold text-slate-900">{c.name}</p>
-                            <p className="text-[10px] text-slate-400 font-mono">SĐT: {c.phone_number} {c.note ? `• ${c.note}` : ''}</p>
-                          </td>
-                          <td className="py-3 px-3 font-mono font-bold text-blue-600">
-                            {c.uid}
-                          </td>
-                          <td className="py-3 px-3">
-                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                              c.is_in_store
-                                ? 'bg-emerald-100 text-emerald-800 animate-pulse'
-                                : 'bg-slate-100 text-slate-600'
-                            }`}>
-                              <span className={`w-1.5 h-1.5 rounded-full ${c.is_in_store ? 'bg-emerald-500' : 'bg-slate-400'}`}></span>
-                              {c.is_in_store ? 'Đang trong cửa hàng' : 'Bên ngoài'}
-                            </span>
-                          </td>
-                          <td className="py-3 px-3 text-right space-x-1 whitespace-nowrap">
-                            <button
-                              onClick={() => handleScanCard(c.uid, 'ADMIN_MANUAL')}
-                              className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-lg transition"
-                              title="Kích hoạt quét thẻ cho khách này"
-                            >
-                              Quẹt Ngay
-                            </button>
-                            <button
-                              onClick={() => {
-                                setEditingCustomer(c);
-                                setEditCustomerName(c.name || '');
-                                setEditCustomerPhone(c.phone_number || '');
-                                setEditCardUid(c.uid || '');
-                                setShowEditCardModal(true);
-                              }}
-                              className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold rounded-lg transition"
-                              title="Sửa tên, SĐT và gán thẻ RFID cho khách này"
-                            >
-                              Sửa Thẻ
-                            </button>
-                            <button
-                              onClick={() => handleDeleteCard(c.id, c.name)}
-                              className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold rounded-lg transition"
-                              title="Xóa thẻ"
-                            >
-                              Xóa
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AdminRfidGateTab
+          rfidPortConnected={rfidPortConnected}
+          rfidPortConnecting={rfidPortConnecting}
+          rfidError={rfidError}
+          setRfidError={setRfidError}
+          connectRfidSerial={connectRfidSerial}
+          disconnectRfidSerial={disconnectRfidSerial}
+          handleExportGateCsv={handleExportGateCsv}
+          gateData={gateData}
+          rfidLastScan={rfidLastScan}
+          fetchGateState={fetchGateState}
+          handleClearGateEvents={handleClearGateEvents}
+          gateSearchQuery={gateSearchQuery}
+          setGateSearchQuery={setGateSearchQuery}
+          setShowAddCardModal={setShowAddCardModal}
+          handleScanCard={handleScanCard}
+          setEditingCustomer={setEditingCustomer}
+          setEditCustomerName={setEditCustomerName}
+          setEditCustomerPhone={setEditCustomerPhone}
+          setEditCardUid={setEditCardUid}
+          setShowEditCardModal={setShowEditCardModal}
+          handleDeleteCard={handleDeleteCard}
+        />
       )}
 
-      {/* ======================================================== */}
-      {/* TAB: CAMERA AI SHELF MONITORING (INTEGRATED C:\yolo_shelf) */}
-      {/* ======================================================== */}
+      {/* TAB 8: CAMERA AI SHELF MONITORING */}
       {activeTab === 'camera_ai' && (
-        <div className="space-y-6">
-          {/* Top Control Bar */}
-          <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-                <Camera className="w-4 h-4" />
-              </div>
-              <h2 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
-                <span>Camera AI</span>
-                <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
-                  aiState.running ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-slate-100 text-slate-500'
-                }`}>
-                  {aiState.running ? 'Đang chạy' : 'Tạm dừng'}
-                </span>
-              </h2>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-              {/* Start / Stop Toggle Button */}
-              <button
-                onClick={toggleAi}
-                disabled={aiLoading}
-                className={`flex items-center gap-2 px-5 py-2.5 rounded-2xl text-xs font-bold transition shadow-sm ${
-                  aiState.running
-                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                    : 'bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white'
-                }`}
-              >
-                <Camera className="w-4 h-4" />
-                <span>{aiLoading ? 'Đang xử lý...' : (aiState.running ? 'Dừng Camera AI' : 'Khởi Động Camera AI')}</span>
-              </button>
-
-              <button
-                onClick={fetchAiStatus}
-                className="p-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-700 transition"
-                title="Làm mới trạng thái"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Quick Settings Toolbar */}
-          <div className="bg-slate-900 text-white p-4 rounded-3xl shadow-sm flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-4 text-xs">
-              <label className="flex items-center gap-2 cursor-pointer bg-slate-800 border border-slate-700 px-3 py-1.5 rounded-xl font-bold">
-                <input
-                  type="checkbox"
-                  checked={Boolean(aiConfigForm.dual_cam)}
-                  onChange={(e) => setAiConfigForm((p) => ({ ...p, dual_cam: e.target.checked }))}
-                  className="accent-purple-500 w-3.5 h-3.5 cursor-pointer"
-                />
-                <span>2 Camera Song Song</span>
-              </label>
-
-              <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-bold">Cam Vật Phẩm:</span>
-                <select
-                  value={aiConfigForm.source}
-                  onChange={(e) => {
-                    const s = Number(e.target.value);
-                    setAiConfigForm((p) => ({ ...p, source: s }));
-                  }}
-                  className="bg-slate-800 border border-slate-700 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
-                >
-                  <option value={1}>⭐ Camera 1: App CAMO / USB</option>
-                  <option value={0}>Camera 0: Webcam Laptop</option>
-                  <option value={2}>Camera 2</option>
-                  <option value={3}>Camera 3</option>
-                </select>
-              </div>
-
-              {aiConfigForm.dual_cam && (
-                <div className="flex items-center gap-2">
-                  <span className="text-amber-300 font-bold">Cam Khách Hàng:</span>
-                  <select
-                    value={aiConfigForm.person_source}
-                    onChange={(e) => {
-                      const ps = Number(e.target.value);
-                      setAiConfigForm((p) => ({ ...p, person_source: ps }));
-                    }}
-                    className="bg-slate-800 border border-amber-500/40 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
-                  >
-                    <option value={0}>⭐ Camera 0: Webcam Laptop</option>
-                    <option value={1}>Camera 1: App CAMO / USB</option>
-                    <option value={2}>Camera 2</option>
-                    <option value={3}>Camera 3</option>
-                  </select>
-                </div>
-              )}
-
-              <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-bold">Chế độ Model:</span>
-                <select
-                  value={aiConfigForm.mode}
-                  onChange={(e) => setAiConfigForm((p) => ({ ...p, mode: e.target.value }))}
-                  className="bg-slate-800 border border-slate-700 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
-                >
-                  <option value="both">Cả Hai (Sản Phẩm + Khách Hàng)</option>
-                  <option value="products">Chỉ Sản Phẩm (products_best.pt)</option>
-                  <option value="person">Chỉ Khách Hàng (yolo11n-pose)</option>
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-slate-400 font-bold">Độ tin cậy:</span>
-                <input
-                  type="range"
-                  min="0.15"
-                  max="0.85"
-                  step="0.05"
-                  value={aiConfigForm.conf}
-                  onChange={(e) => setAiConfigForm((p) => ({ ...p, conf: parseFloat(e.target.value) }))}
-                  className="w-24 accent-purple-500 cursor-pointer"
-                />
-                <span className="font-mono font-bold text-purple-300">{(aiConfigForm.conf * 100).toFixed(0)}%</span>
-              </div>
-            </div>
-
-            <button
-              onClick={applyAiConfig}
-              className="px-4 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition shadow"
-            >
-              Áp Dụng Cài Đặt
-            </button>
-          </div>
-
-          {/* Main Visual Stream & Telemetry Layout */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Left 8 Cols: Dual Video Stream Viewports */}
-            <div className="lg:col-span-8 space-y-6">
-              {/* Window 1: Shelf / Product Camera */}
-              <div className="bg-slate-950 rounded-3xl p-4 border border-slate-800 shadow-xl flex flex-col justify-between">
-                <div className="flex items-center justify-between px-1 pb-2 text-xs text-slate-300">
-                  <span className="font-bold flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                    Cửa Sổ 1: Camera Kệ Hàng (Nhận Diện Vật Phẩm &amp; Tay Chạm)
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-400">SRC {aiState.source}</span>
-                </div>
-                <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
-                  {aiState.running ? (
-                    <img
-                      key={streamKey}
-                      src={aiState.streamUrl || '/api/ai/video_feed'}
-                      alt="AI Video Feed"
-                      className="w-full h-full object-contain"
-                      onError={(e) => {
-                        if (!e.target.src.includes('127.0.0.1')) {
-                          e.target.src = 'http://127.0.0.1:5001/video_feed';
-                        }
-                      }}
-                    />
-                  ) : (
-                    <div className="text-center p-8 text-slate-500">
-                      <Video className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                      <p className="text-sm font-bold text-slate-400">Camera AI Giám Sát Đang Tạm Dừng</p>
-                      <p className="text-xs text-slate-600 mt-1">Bấm nút "Khởi Động Camera AI" phía trên để mở luồng hình ảnh trực tiếp.</p>
-                      <button
-                        onClick={toggleAi}
-                        className="mt-4 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition"
-                      >
-                        Bật Camera Ngay
-                      </button>
-                    </div>
-                  )}
-
-                  {/* HUD Overlay Badges */}
-                  {aiState.running && (
-                    <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700 text-[11px] text-white">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-                      <span className="font-bold">LIVE</span>
-                      <span className="text-slate-400 font-mono">| {aiState.fps} FPS</span>
-                      <span className="text-slate-400 font-mono">| Dev: {aiState.device}</span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Bottom Stream Status Info */}
-                <div className="mt-3 flex flex-wrap items-center justify-between text-xs text-slate-400 px-2 gap-2">
-                  <span>Độ phân giải: <strong>{aiState.resolution?.[0]} x {aiState.resolution?.[1]} px</strong></span>
-                  <div className="flex items-center gap-3">
-                    <span>Luồng: <strong className="text-purple-400 font-mono">/api/ai/video_feed</strong></span>
-                    <button
-                      onClick={() => setStreamKey(Date.now())}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
-                      title="Tải lại luồng video"
-                    >
-                      <RefreshCw className="w-3 h-3" /> Tải lại luồng
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Window 2 (Below): Person / Customer Re-ID Camera */}
-              {(aiConfigForm.dual_cam || aiState.dual_cam) && (
-                <div className="bg-slate-950 rounded-3xl p-4 border border-amber-500/30 shadow-xl flex flex-col justify-between">
-                  <div className="flex items-center justify-between px-1 pb-2 text-xs text-slate-300">
-                    <span className="font-bold flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                      Cửa Sổ 2: Camera Theo Dõi Khách Hàng (Định Danh Dáng / Áo / Mặt)
-                    </span>
-                    <span className="font-mono text-[11px] text-amber-300">SRC {aiState.person_source ?? aiConfigForm.person_source}</span>
-                  </div>
-                  <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
-                    {aiState.running && aiState.dual_cam ? (
-                      <img
-                        key={`person-${streamKey}`}
-                        src={aiState.personStreamUrl || '/api/ai/video_feed_person'}
-                        alt="Person Re-ID Video Feed"
-                        className="w-full h-full object-contain"
-                        onError={(e) => {
-                          if (!e.target.src.includes('127.0.0.1')) {
-                            e.target.src = 'http://127.0.0.1:5001/video_feed_person';
-                          }
-                        }}
-                      />
-                    ) : (
-                      <div className="text-center p-8 text-slate-500">
-                        <Users className="w-10 h-10 mx-auto mb-2 opacity-30" />
-                        <p className="text-sm font-bold text-slate-400">
-                          {aiState.running ? 'Hãy bấm "Áp Dụng Cài Đặt" để bật Camera Khách Hàng' : 'Camera Theo Dõi Khách Hàng Đang Tạm Dừng'}
-                        </p>
-                      </div>
-                    )}
-
-                    {aiState.running && aiState.dual_cam && (
-                      <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-amber-500/40 text-[11px] text-white">
-                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
-                        <span className="font-bold">PERSON CAM</span>
-                        <span className="text-slate-300 font-mono">| {aiState.person_fps || 0} FPS</span>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="mt-3 flex flex-wrap items-center justify-between text-xs text-slate-400 px-2 gap-2">
-                    <span>Độ phân giải: <strong>{aiState.person_resolution?.[0] || 640} x {aiState.person_resolution?.[1] || 480} px</strong></span>
-                    <div className="flex items-center gap-3">
-                      <span>Luồng: <strong className="text-amber-300 font-mono">/api/ai/video_feed_person</strong></span>
-                      <button
-                        onClick={() => setStreamKey(Date.now())}
-                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
-                      >
-                        <RefreshCw className="w-3 h-3" /> Tải lại luồng
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Right 4 Cols: Telemetry & Detections Analysis */}
-            <div className="lg:col-span-4 space-y-6">
-              {/* Customer Engagement Card */}
-              <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    Trạng Thái Khách Hàng Trước Kệ
-                  </h3>
-                  <button
-                    onClick={resetAiCustomers}
-                    disabled={!aiState.running}
-                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-[11px] font-bold transition flex items-center gap-1"
-                    title="Xóa ID cũ (C002, C003...) và lịch sử chạm món để nhận diện lại từ C001"
-                  >
-                    <RefreshCw className="w-3 h-3" /> Làm mới ID
-                  </button>
-                </div>
-
-                <div className={`p-4 rounded-2xl border transition flex items-center gap-3.5 ${
-                  aiState.customer_detected
-                    ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                    : 'bg-slate-50 border-slate-200 text-slate-600'
-                }`}>
-                  <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-lg ${
-                    aiState.customer_detected ? 'bg-emerald-500 text-white animate-bounce' : 'bg-slate-200 text-slate-400'
-                  }`}>
-                    <Users className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="font-black text-sm">
-                      {aiState.customer_detected ? 'Phát Hiện Khách Hàng!' : 'Khu Vực Trống (Không Có Khách)'}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {aiState.customer_detected
-                        ? `Có ${aiState.customer_count || 1} người đang đứng trước kệ hàng.`
-                        : 'Sẵn sàng theo dõi khi có khách tiếp cận.'}
-                    </p>
-                  </div>
-                </div>
-
-                {aiState.customer_detected && Array.isArray(aiState.customers_present) && aiState.customers_present.length > 0 && (
-                  <div className="mt-3 space-y-2">
-                    {aiState.customers_present.map((person, idx) => {
-                      const cid = person.customer_id;
-                      const assignedName = person.display_name || (cid ? aiState.customer_labels?.[cid] : null);
-                      const isEditing = cid && editingAiCustomerId === cid;
-                      const isReturning = person.reason === 'returned' || person.reason === 'face_anchor_returned';
-                      const isNew = person.reason === 'new_customer';
-
-                      return (
-                        <div key={cid || `pending-${idx}`} className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className={`px-2 py-0.5 rounded-lg font-mono font-bold text-[11px] shrink-0 ${
-                                assignedName ? 'bg-emerald-100 text-emerald-800' : cid ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800'
-                              }`}>
-                                {assignedName ? 'Đã định danh' : (cid || 'PENDING')}
-                              </span>
-                              <div className="truncate">
-                                <span className="font-bold text-slate-900">
-                                  {assignedName ? assignedName : (cid ? `Khách ${cid}` : 'Đang nhận diện...')}
-                                </span>
-                                <span className="ml-1.5 text-[10px] text-slate-500 font-mono">
-                                  ({Math.round((person.confidence || 0) * 100)}%)
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {cid && (
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  isReturning
-                                    ? 'bg-indigo-100 text-indigo-700'
-                                    : isNew
-                                      ? 'bg-emerald-100 text-emerald-700'
-                                      : 'bg-slate-200 text-slate-700'
-                                }`}>
-                                  {isReturning ? 'Quay lại' : isNew ? 'Mới vào' : 'Đang theo dõi'}
-                                </span>
-                              )}
-                              {cid && (
-                                <button
-                                  onClick={() => {
-                                    if (isEditing) {
-                                      setEditingAiCustomerId(null);
-                                    } else {
-                                      setEditingAiCustomerId(cid);
-                                      setAiCustomerNameInput(assignedName || '');
-                                    }
-                                  }}
-                                  className="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-lg text-[10px] font-bold text-slate-700 transition"
-                                >
-                                  {isEditing ? 'Đóng' : 'Đặt tên'}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {isEditing && (
-                            <div className="mt-2 pt-2 border-t border-slate-200 flex flex-col gap-1.5">
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="text"
-                                  value={aiCustomerNameInput}
-                                  onChange={(e) => setAiCustomerNameInput(e.target.value)}
-                                  placeholder="Nhập tên (vd: Thắng)..."
-                                  className="flex-1 px-2.5 py-1 bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-blue-500"
-                                />
-                                <button
-                                  onClick={() => saveAiCustomerLabel(cid, aiCustomerNameInput)}
-                                  className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-[11px] font-bold transition"
-                                >
-                                  Lưu
-                                </button>
-                              </div>
-                              {customers && customers.filter((u) => u.role !== 'admin').length > 0 && (
-                                <select
-                                  value=""
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      const picked = customers.find((u) => u._id === e.target.value);
-                                      if (picked) {
-                                        saveAiCustomerLabel(cid, picked.name, picked._id);
-                                      }
-                                    }
-                                  }}
-                                  className="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:outline-none"
-                                >
-                                  <option value="">-- Hoặc chọn nhanh khách trong hệ thống --</option>
-                                  {customers.filter((u) => u.role !== 'admin').map((u) => (
-                                    <option key={u._id} value={u._id}>
-                                      {u.name} ({u.rfid_card_id || u._id})
-                                    </option>
-                                  ))}
-                                </select>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Detected Products Breakdown */}
-              <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex flex-col">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    Sản Phẩm Đang Thấy ({aiState.detections_count || 0})
-                  </h3>
-                  <span className="text-[10px] bg-purple-100 text-purple-700 font-bold px-2 py-0.5 rounded-full">
-                    YOLO Best
-                  </span>
-                </div>
-
-                <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
-                  {(!aiState.product_counts || Object.keys(aiState.product_counts).length === 0) ? (
-                    <div className="text-center py-8 text-slate-400 text-xs">
-                      <Package className="w-8 h-8 mx-auto mb-2 opacity-30" />
-                      Chưa phát hiện sản phẩm nào trong tầm nhìn camera.
-                    </div>
-                  ) : (
-                    Object.entries(aiState.product_counts).map(([name, count]) => (
-                      <div key={name} className="p-3 bg-slate-50 rounded-2xl border border-slate-100 flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                          <span className="font-bold text-slate-900">{name}</span>
-                        </div>
-                        <span className="px-2.5 py-0.5 bg-emerald-100 text-emerald-800 font-mono font-bold rounded-lg text-xs">
-                          x{count} món
-                        </span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Recent Cross-Camera Interactions */}
-              <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm flex flex-col">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                    Liên Kết 2 Camera (Ai Chạm Món Gì)
-                  </h3>
-                  <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded-full">
-                    {aiState.dual_cam ? 'Dual-Cam ON' : 'Single Cam'}
-                  </span>
-                </div>
-
-                <div className="space-y-2 max-h-[220px] overflow-y-auto pr-1">
-                  {(!aiState.recent_interactions || aiState.recent_interactions.length === 0) ? (
-                    <div className="text-center py-5 text-slate-400 text-xs">
-                      Chưa ghi nhận tương tác chạm/cầm sản phẩm nào.
-                    </div>
-                  ) : (
-                    aiState.recent_interactions.map((ev, idx) => (
-                      <div key={`${ev.customer_id || 'x'}-${ev.product || idx}`} className="p-2.5 bg-amber-50/70 rounded-xl border border-amber-200 flex items-center justify-between text-xs">
-                        <div className="min-w-0 truncate">
-                          <span className="font-bold text-slate-900">
-                            {(ev.customer_id && aiState.customer_labels?.[ev.customer_id]) || ev.display_name || `Khách ${ev.customer_id}`}
-                          </span>
-                          <span className="text-slate-500 mx-1">→</span>
-                          <span className="font-bold text-emerald-700">{ev.product}</span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0 ml-2">
-                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[10px]">
-                            {ev.action || 'Có cầm'}
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-500">{ev.time}</span>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AdminAiCameraTab
+          aiState={aiState}
+          aiLoading={aiLoading}
+          aiConfigForm={aiConfigForm}
+          setAiConfigForm={setAiConfigForm}
+          streamKey={streamKey}
+          setStreamKey={setStreamKey}
+          toggleAi={toggleAi}
+          fetchAiStatus={fetchAiStatus}
+          applyAiConfig={applyAiConfig}
+          resetAiCustomers={resetAiCustomers}
+          editingAiCustomerId={editingAiCustomerId}
+          setEditingAiCustomerId={setEditingAiCustomerId}
+          aiCustomerNameInput={aiCustomerNameInput}
+          setAiCustomerNameInput={setAiCustomerNameInput}
+          saveAiCustomerLabel={saveAiCustomerLabel}
+          customers={customers}
+        />
       )}
 
       {/* ======================================================== */}

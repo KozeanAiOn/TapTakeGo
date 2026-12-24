@@ -60,9 +60,9 @@ if (-not $piHost) {
 Write-Host "[OK] Tim thay Pi tai: $piHost" -ForegroundColor Green
 Write-Host ""
 
-# 3. Run remote update on Pi (preserve Pi store.json, pull, build, pm2 restart)
+# 3. Run remote update on Pi (preserve Pi store.json, pull, build, pm2 restart & wait for health)
 Write-Host "[3/3] Dang cap nhat Web tren Raspberry Pi..." -ForegroundColor Yellow
-$remoteCmd = "cd ~/TapTakeGo && cp server/data/store.json /tmp/store_backup.json && git fetch origin main && git reset --hard origin/main && mv /tmp/store_backup.json server/data/store.json && cd ~/TapTakeGo/server && npm install && cd ~/TapTakeGo/client && npm install && npm run build && pm2 restart taptakego && sleep 2 && curl -s http://127.0.0.1:5000/api/health && echo ''"
+$remoteCmd = "cd ~/TapTakeGo && cp server/data/store.json /tmp/store_backup.json && git fetch origin main && git reset --hard origin/main && mv /tmp/store_backup.json server/data/store.json && cd ~/TapTakeGo/server && npm install && cd ~/TapTakeGo/client && npm install && npm run build && pm2 restart taptakego && (ok=0; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do sleep 1; if curl -fsS http://127.0.0.1:5000/api/health; then echo ''; ok=1; break; fi; done; [ `$ok -eq 1 ])"
 ssh -t "${PiUser}@${piHost}" $remoteCmd
 if ($LASTEXITCODE -ne 0) {
   throw "Cap nhat tren Raspberry Pi gap loi (Exit code $LASTEXITCODE)."

@@ -11,7 +11,16 @@ import store from './db/store.js';
 import { registerSocketIO, getActiveCart, handleAbsoluteWeightReading } from './services/cartService.js';
 import { initMQTT } from './services/mqttService.js';
 import { startPiUsbRfidWatcher } from './services/serialRfidService.js';
-import { attachAuth } from './utils/security.js';
+import {
+  attachAuth,
+  verifyAuthToken,
+  getSafeSettings,
+  sanitizePublicCart,
+  isAllowedCorsOrigin,
+  isFunnelRequest,
+  isLoopbackAddress,
+  safeTokenEquals
+} from './utils/security.js';
 
 import authRoutes from './routes/authRoutes.js';
 import productRoutes from './routes/productRoutes.js';
@@ -35,10 +44,10 @@ const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 
-// Socket.io initialization with CORS
+// Socket.io initialization with origin allowlist
 const io = new SocketIOServer(server, {
   cors: {
-    origin: '*',
+    origin: (origin, callback) => callback(null, isAllowedCorsOrigin(origin)),
     methods: ['GET', 'POST', 'PUT', 'DELETE']
   }
 });
@@ -47,7 +56,11 @@ const io = new SocketIOServer(server, {
 registerSocketIO(io);
 
 // Middleware
-app.use(cors());
+app.use(
+  cors({
+    origin: (origin, callback) => callback(null, isAllowedCorsOrigin(origin))
+  })
+);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(attachAuth);
@@ -59,10 +72,11 @@ if (!fs.existsSync(uploadsDir)) {
 }
 app.use('/api/uploads', express.static(uploadsDir));
 
-// Request logging
+// Request logging (redact any ?token= query param)
 app.use((req, res, next) => {
   if (!req.url.startsWith('/api/cart') && !req.url.startsWith('/api/auth/current')) {
-    console.log(`[HTTP ${req.method}] ${req.url}`);
+    const safeUrl = req.url.replace(/([?&]token=)[^&]+/gi, '$1***');
+    console.log(`[HTTP ${req.method}] ${safeUrl}`);
   }
   next();
 });
@@ -114,17 +128,47 @@ app.get('*', (req, res, next) => {
 
 // Socket.io connection handling
 io.on('connection', (socket) => {
+  const token = socket.handshake?.auth?.token || '';
+  const socketAuth = token ? verifyAuthToken(token) : null;
+  const isAdminSocket = socketAuth?.role === 'admin';
   console.log(`🔌 [WebSocket] Client connected: ${socket.id}`);
 
-  // Send initial state upon connection
+  // Send initial state upon connection (never leak secrets or customer PII to unauthenticated sockets)
   const activeCart = getActiveCart();
-  socket.emit('cart_updated', activeCart);
-  socket.emit('store_settings', store.data.settings);
+  socket.emit('cart_updated', isAdminSocket ? activeCart : sanitizePublicCart(activeCart));
+  socket.emit('store_settings', getSafeSettings(store.data.settings, isAdminSocket));
   socket.emit('gate_status', store.data.activeGate);
 
-  // Fast WebSocket path for real-time scale telemetry (low latency vs HTTP POST)
+  // Fast WebSocket path for real-time scale telemetry (Admin or authorized LAN/device only)
   socket.on('sensor_reading', async (data, ack) => {
     try {
+      const liveToken = socket.handshake?.auth?.token || data?.token || '';
+      const liveAuth = liveToken ? verifyAuthToken(liveToken) : socketAuth;
+      const isLiveAdmin = liveAuth?.role === 'admin';
+      const configuredKey = String(process.env.DEVICE_API_KEY || store.data.settings?.device_api_key || '').trim();
+      const providedKey = String(
+        socket.handshake?.auth?.deviceKey ||
+        socket.handshake?.headers?.['x-device-key'] ||
+        data?.device_key ||
+        ''
+      ).trim();
+      const fromFunnel = isFunnelRequest(socket.handshake?.headers || {});
+      const remoteAddr = socket.handshake?.address || '';
+
+      const authorized =
+        isLiveAdmin ||
+        (configuredKey
+          ? (Boolean(providedKey) && safeTokenEquals(providedKey, configuredKey)) ||
+            (!fromFunnel && isLoopbackAddress(remoteAddr))
+          : !fromFunnel);
+
+      if (!authorized) {
+        if (typeof ack === 'function') {
+          ack({ success: false, message: 'Không có quyền gửi dữ liệu cảm biến qua WebSocket.' });
+        }
+        return;
+      }
+
       const {
         slot_id,
         weight,

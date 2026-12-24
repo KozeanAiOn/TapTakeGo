@@ -722,6 +722,103 @@ await runCase('IT-23', 'Security hardening: RBAC, scrypt hashing, secret masking
   return 'RBAC 401/403, scrypt, masked secret, strict webhook 401, demo guard & .bak verified';
 });
 
+await runCase('IT-24', 'Round-2 hardening: CSV export auth, Funnel/Device-Key guard, SSRF block, Kiosk PII mask, rate limit & QR compaction', async () => {
+  // 1) Authenticated CSV export & admin-only reset-cooldown
+  const csvUnauth = await fetch(`${baseUrl}/api/gate/export.csv`);
+  assert.equal(csvUnauth.status, 401);
+
+  const csvAdmin = await fetch(`${baseUrl}/api/gate/export.csv`, {
+    headers: { Authorization: `Bearer ${adminAuthToken}` }
+  });
+  assert.equal(csvAdmin.status, 200);
+  assert.ok((csvAdmin.headers.get('content-type') || '').includes('text/csv'));
+
+  const resetCooldownUnauth = await api('POST', '/api/gate/reset-cooldown', {}, { token: false });
+  assert.equal(resetCooldownUnauth.status, 401);
+
+  const resetCooldownAdmin = await api('POST', '/api/gate/reset-cooldown', {});
+  assert.equal(resetCooldownAdmin.status, 200);
+
+  // 2) Hardware endpoints block public Tailscale Funnel without X-Device-Key, allow with valid key
+  const funnelScanBlocked = await api(
+    'POST',
+    '/api/gate/scan',
+    { uid: '4F BC 4B 41', source: 'RFID' },
+    { token: false, headers: { 'Tailscale-Funnel-Request': '?1' } }
+  );
+  assert.equal(funnelScanBlocked.status, 401);
+
+  const funnelScaleBlocked = await api(
+    'POST',
+    '/api/shelves/sensor-reading',
+    { slot_id: 'KH1_1', weight: 1920, stable: true },
+    { token: false, headers: { 'Tailscale-Funnel-Request': '?1' } }
+  );
+  assert.equal(funnelScaleBlocked.status, 401);
+
+  store.data.settings.device_api_key = 'hw_key_test_2026';
+  store.saveData();
+
+  const funnelScanWithKey = await api(
+    'POST',
+    '/api/gate/scan',
+    { uid: '4F BC 4B 41', source: 'RFID' },
+    { token: false, headers: { 'Tailscale-Funnel-Request': '?1', 'X-Device-Key': 'hw_key_test_2026' } }
+  );
+  assert.equal(funnelScanWithKey.status, 200);
+
+  // 3) AI remote-host blocks SSRF external host & requires device/admin auth; video_feed requires admin
+  const aiSsrfBlocked = await api('POST', '/api/ai/remote-host', { host: '8.8.8.8', port: 5001 });
+  assert.equal(aiSsrfBlocked.status, 400);
+
+  const aiFunnelBlocked = await api(
+    'POST',
+    '/api/ai/remote-host',
+    { host: '100.120.228.50', port: 5001 },
+    { token: false, headers: { 'Tailscale-Funnel-Request': '?1' } }
+  );
+  assert.equal(aiFunnelBlocked.status, 401);
+
+  const videoUnauth = await fetch(`${baseUrl}/api/ai/video_feed`);
+  assert.equal(videoUnauth.status, 401);
+
+  // 4) Public Kiosk active-carts masks customer phone_number & rfid_card_id
+  const publicCarts = await api('GET', '/api/cart/active-carts', null, { token: false });
+  assert.equal(publicCarts.status, 200);
+  assert.equal(publicCarts.data.data.length, 1);
+  assert.equal(publicCarts.data.data[0].phone_number, undefined, 'Kiosk public carts must not expose phone_number');
+  assert.equal(publicCarts.data.data[0].rfid_card_id, undefined, 'Kiosk public carts must not expose rfid_card_id');
+  assert.equal(publicCarts.data.data[0].customer_name, 'Khách Hàng A');
+
+  // 5) Login rate limiter returns 429 when burst limit exceeded
+  const rlHeaders = { 'x-test-rate-limit': '1', 'x-test-rate-max': '2', 'x-forwarded-for': '203.0.113.99' };
+  const r1 = await api('POST', '/api/auth/login', { phone_number: 'quanly1', password: 'wrong' }, { token: false, headers: rlHeaders });
+  const r2 = await api('POST', '/api/auth/login', { phone_number: 'quanly1', password: 'wrong' }, { token: false, headers: rlHeaders });
+  const r3 = await api('POST', '/api/auth/login', { phone_number: 'quanly1', password: 'wrong' }, { token: false, headers: rlHeaders });
+  assert.equal(r1.status, 401);
+  assert.equal(r2.status, 401);
+  assert.equal(r3.status, 429, '3rd attempt with max=2 must return 429 Too Many Requests');
+
+  // 6) store.json compaction strips heavy base64QR from Completed carts & bounds closed cart history
+  for (let i = 0; i < 110; i++) {
+    store.data.virtualCarts.push({
+      _id: `cart_closed_${i}`,
+      order_code: `TTG20261225${String(1000 + i)}`,
+      user_id: 'usr_a',
+      status: 'Completed',
+      items: [],
+      total_amount: 15000,
+      vietQR: { base64QR: 'data:image/png;base64,' + 'A'.repeat(2048), vietQrUrl: 'https://img.vietqr.io/test' }
+    });
+  }
+  store.saveData();
+  const closedAfter = store.data.virtualCarts.filter((c) => c.status === 'Completed' || c.status === 'Cancelled');
+  assert.equal(closedAfter.length, 100, 'Closed virtualCarts must be capped to 100');
+  assert.equal(closedAfter.some((c) => Boolean(c.vietQR?.base64QR)), false, 'Closed carts must not retain base64QR');
+
+  return 'CSV auth, Funnel/Device-Key, SSRF block, video auth, Kiosk PII mask, 429 rate-limit & store compaction verified';
+});
+
 // Summary & clean shutdown
 await new Promise((resolve) => server.close(resolve));
 fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -2,7 +2,8 @@ param(
   [string]$Port = "COM5",
   [string]$SlotId = "KH1_1",
   [string]$ServerUrl = "http://localhost:5000/api/shelves/sensor-reading",
-  [int]$BaudRate = 115200
+  [int]$BaudRate = 115200,
+  [string]$DeviceKey = $env:TTG_DEVICE_API_KEY
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -78,7 +79,9 @@ try {
 
       $jsonBody = $payloadObj | ConvertTo-Json -Compress
       try {
-        $resp = Invoke-RestMethod -Uri $ServerUrl -Method Post -ContentType "application/json" -Body $jsonBody -TimeoutSec 2
+        $headers = @{}
+        if ($DeviceKey) { $headers["X-Device-Key"] = $DeviceKey }
+        $resp = Invoke-RestMethod -Uri $ServerUrl -Method Post -Headers $headers -ContentType "application/json" -Body $jsonBody -TimeoutSec 2
         $lastSentWeight = $w
         $lastSentStable = $isStable
         $lastSentTime = $now

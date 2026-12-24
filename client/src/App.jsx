@@ -92,13 +92,27 @@ export default function App() {
   useEffect(() => {
     const onConnect = () => setIsConnected(true);
     const onDisconnect = () => setIsConnected(false);
+    const onAuthExpired = (evt) => {
+      setCurrentUser(null);
+      setAuthToken(null);
+      sessionStorage.removeItem('ttg_user');
+      localStorage.removeItem('ttg_user');
+      setAuthSuccess('');
+      setAuthTab('login');
+      setAuthError(
+        evt?.detail?.message ||
+          'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục.'
+      );
+    };
 
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
+    window.addEventListener('ttg:auth-expired', onAuthExpired);
 
     return () => {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
+      window.removeEventListener('ttg:auth-expired', onAuthExpired);
     };
   }, []);
 

@@ -2,7 +2,7 @@ import express from 'express';
 import QRCode from 'qrcode';
 import store from '../db/store.js';
 import { generateVietQR } from '../services/qrService.js';
-import { requireAdmin } from '../utils/security.js';
+import { requireAdmin, getSafeSettings } from '../utils/security.js';
 
 const router = express.Router();
 
@@ -38,39 +38,28 @@ router.get('/static-qr', async (req, res) => {
   }
 });
 
-// Get settings (mask sepay_token unless Admin is authenticated)
+// Get settings (mask sepay_token and device_api_key unless Admin is authenticated)
 router.get('/', (req, res) => {
-  const s = store.data.settings || {};
   const isAdmin = req.auth?.role === 'admin';
-  const safeSettings = {
-    bank_id: s.bank_id,
-    bank_account: s.bank_account,
-    account_name: s.account_name,
-    store_name: s.store_name,
-    address: s.address,
-    demo_mode_enabled: Boolean(s.demo_mode_enabled)
-  };
-  if (isAdmin) {
-    safeSettings.sepay_token = s.sepay_token || '';
-  }
-  res.json({ success: true, data: safeSettings });
+  res.json({ success: true, data: getSafeSettings(store.data.settings, isAdmin) });
 });
 
 // Update settings (Admin only)
 router.put('/', requireAdmin, (req, res) => {
-  const { bank_id, bank_account, account_name, sepay_token, store_name, address, demo_mode_enabled } = req.body;
+  const { bank_id, bank_account, account_name, sepay_token, device_api_key, store_name, address, demo_mode_enabled } = req.body;
 
   if (bank_id) store.data.settings.bank_id = bank_id.toUpperCase();
   if (bank_account) store.data.settings.bank_account = bank_account.trim();
   if (account_name) store.data.settings.account_name = account_name.toUpperCase().trim();
-  if (sepay_token !== undefined) store.data.settings.sepay_token = sepay_token.trim();
+  if (sepay_token !== undefined) store.data.settings.sepay_token = String(sepay_token).trim();
+  if (device_api_key !== undefined) store.data.settings.device_api_key = String(device_api_key).trim();
   if (store_name) store.data.settings.store_name = store_name.trim();
   if (address) store.data.settings.address = address.trim();
   if (demo_mode_enabled !== undefined) store.data.settings.demo_mode_enabled = Boolean(demo_mode_enabled);
 
   store.saveData();
 
-  res.json({ success: true, message: 'Đã cập nhật cài đặt thành công', data: store.data.settings });
+  res.json({ success: true, message: 'Đã cập nhật cài đặt thành công', data: getSafeSettings(store.data.settings, true) });
 });
 
 export default router;

@@ -8,10 +8,25 @@ import {
   isPasswordHashed,
   signAuthToken,
   requireAuth,
-  requireAdmin
+  requireAdmin,
+  createRateLimiter
 } from '../utils/security.js';
 
 const router = express.Router();
+
+const loginRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyPrefix: 'auth_login',
+  message: 'Bạn đã thử đăng nhập quá nhiều lần. Vui lòng chờ vài phút rồi thử lại.'
+});
+
+const registerRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'auth_register',
+  message: 'Quá nhiều yêu cầu đăng ký từ địa chỉ này. Vui lòng thử lại sau ít phút.'
+});
 
 // Helper to sanitize user object (don't leak plain password in lists)
 function sanitizeUser(user) {
@@ -72,7 +87,7 @@ function createAccountRecord({ name, phone_number, password, rfid_card_id, role 
 }
 
 // 1. REGISTER NEW CUSTOMER
-router.post('/register', (req, res) => {
+router.post('/register', registerRateLimiter, (req, res) => {
   const result = createAccountRecord({ ...req.body, role: 'customer' });
   if (result.status !== 201) {
     return res.status(result.status).json(result.body);
@@ -89,7 +104,7 @@ router.post('/register', (req, res) => {
 });
 
 // 2. LOGIN (ADMIN OR CUSTOMER)
-router.post('/login', (req, res) => {
+router.post('/login', loginRateLimiter, (req, res) => {
   const { username, phone_number, password } = req.body;
   const loginId = (username || phone_number || '').trim();
   const cleanPassword = (password || '').trim();

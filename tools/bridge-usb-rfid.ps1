@@ -1,7 +1,8 @@
 param(
   [string]$Port = "COM3",
   [string]$ServerUrl = "https://taptakego.tail9f43b5.ts.net/api/gate/scan",
-  [int]$BaudRate = 115200
+  [int]$BaudRate = 115200,
+  [string]$DeviceKey = $env:TTG_DEVICE_API_KEY
 )
 
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -53,7 +54,9 @@ try {
       Write-Host "[RFID] Nhan the: $uid -> Gui len server..." -ForegroundColor Cyan
       try {
         $body = @{ uid = $uid; source = "USB_RFID_BRIDGE" } | ConvertTo-Json -Compress
-        $resp = Invoke-RestMethod -Uri $ServerUrl -Method Post -ContentType "application/json" -Body $body -TimeoutSec 5
+        $headers = @{}
+        if ($DeviceKey) { $headers["X-Device-Key"] = $DeviceKey }
+        $resp = Invoke-RestMethod -Uri $ServerUrl -Method Post -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 5
         Write-Host "[SERVER] $($resp.notice -or $resp.message -or 'OK')" -ForegroundColor Green
       } catch {
         Write-Host "[CANH BAO] $($_.Exception.Message)" -ForegroundColor Yellow

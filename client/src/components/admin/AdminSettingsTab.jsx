@@ -98,6 +98,24 @@ export default function AdminSettingsTab({
         </div>
 
         <div className="border-t border-slate-200 pt-4">
+          <label className="text-xs font-bold text-slate-700 block mb-1">
+            Device API Key (Khóa phần cứng ESP32 / Bridge / Camera AI — tùy chọn)
+          </label>
+          <input
+            type="text"
+            value={settingsForm.device_api_key || ''}
+            onChange={(e) => setSettingsForm({ ...settingsForm, device_api_key: e.target.value })}
+            placeholder="Để trống: tự động cho phép LAN/Tailscale và chặn Internet công khai"
+            className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-mono focus:outline-none"
+          />
+          <p className="text-[11px] text-slate-400 mt-1">
+            Khi nhập khóa này, các thiết bị bên ngoài gửi dữ liệu lên <code>/api/gate/scan</code>,{' '}
+            <code>/api/shelves/sensor-reading</code> hoặc <code>/api/ai/remote-host</code> phải gửi kèm header{' '}
+            <code>X-Device-Key</code>.
+          </p>
+        </div>
+
+        <div className="border-t border-slate-200 pt-4">
           <label className="flex items-start gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer hover:bg-slate-100/70 transition">
             <input
               type="checkbox"

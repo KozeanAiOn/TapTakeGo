@@ -144,6 +144,7 @@ const initialData = {
     bank_account: '090123456789',
     account_name: 'TAP TAKE GO STORE',
     sepay_token: 'tap_take_go_secret_demo',
+    device_api_key: '',
     demo_mode_enabled: false,
     store_name: 'Tap Take Go - Cửa hàng Số 1',
     address: 'Khu Công Nghệ Cao, TP. Thủ Đức, TP. Hồ Chí Minh'
@@ -201,6 +202,9 @@ class Store {
       }
       if (parsed.settings.demo_mode_enabled === undefined) {
         parsed.settings.demo_mode_enabled = false;
+      }
+      if (parsed.settings.device_api_key === undefined) {
+        parsed.settings.device_api_key = '';
       }
       if (!parsed.aiState || typeof parsed.aiState !== 'object') {
         parsed.aiState = { customerLabels: {}, customerUserMap: {}, pendingCameraEntries: [] };
@@ -282,6 +286,40 @@ class Store {
     return seeded;
   }
 
+  _compactForStorage(dataObj) {
+    if (!dataObj || typeof dataObj !== 'object') return dataObj;
+
+    // 1) Strip heavy base64QR PNG strings from closed carts & cap archived carts to 100
+    if (Array.isArray(dataObj.virtualCarts)) {
+      const active = [];
+      const closed = [];
+      for (const c of dataObj.virtualCarts) {
+        if (!c) continue;
+        if (c.status === 'Shopping' || c.status === 'Checkout_Pending') {
+          active.push(c);
+        } else {
+          if (c.vietQR && typeof c.vietQR === 'object' && c.vietQR.base64QR) {
+            const { base64QR, ...restQr } = c.vietQR;
+            c.vietQR = restQr;
+          }
+          closed.push(c);
+        }
+      }
+      const trimmedClosed = closed.length > 100 ? closed.slice(-100) : closed;
+      dataObj.virtualCarts = [...trimmedClosed, ...active];
+    }
+
+    // 2) Keep gateEvents and gateVisits bounded so store.json stays fast on SD cards
+    if (Array.isArray(dataObj.gateEvents) && dataObj.gateEvents.length > 500) {
+      dataObj.gateEvents = dataObj.gateEvents.slice(0, 500);
+    }
+    if (Array.isArray(dataObj.gateVisits) && dataObj.gateVisits.length > 500) {
+      dataObj.gateVisits = dataObj.gateVisits.slice(0, 500);
+    }
+
+    return dataObj;
+  }
+
   _writeAtomicSync(payloadString) {
     const tmpFile = `${DATA_FILE}.tmp.${process.pid}`;
     if (fs.existsSync(DATA_FILE)) {
@@ -301,6 +339,7 @@ class Store {
         clearTimeout(this._saveTimer);
         this._saveTimer = null;
       }
+      this._compactForStorage(dataToSave);
       this._writeAtomicSync(JSON.stringify(dataToSave, null, 2));
     } catch (err) {
       console.error('Error saving store.json:', err.message);
@@ -311,6 +350,7 @@ class Store {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
+      this._compactForStorage(this.data);
       const snapshot = JSON.stringify(this.data, null, 2);
       const tmpFile = `${DATA_FILE}.tmp.${process.pid}`;
       this._writeChain = this._writeChain

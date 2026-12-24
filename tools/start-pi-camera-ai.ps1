@@ -2,7 +2,8 @@ param(
   [string]$PiWebUrl = "https://taptakego.tail9f43b5.ts.net",
   [int]$AiPort = 5001,
   [int]$ShelfCam = 1,
-  [int]$PersonCam = 0
+  [int]$PersonCam = 0,
+  [string]$DeviceKey = $env:TTG_DEVICE_API_KEY
 )
 
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -61,7 +62,9 @@ if ($laptopIp) {
   Write-Host "[2/3] Dang lien ket Camera AI ($laptopIp`:$AiPort) voi Web Raspberry Pi..." -ForegroundColor Yellow
   try {
     $body = @{ host = $laptopIp; port = $AiPort } | ConvertTo-Json
-    $res = Invoke-RestMethod -Method POST -Uri "$PiWebUrl/api/ai/remote-host" -Body $body -ContentType "application/json" -TimeoutSec 6
+    $headers = @{}
+    if ($DeviceKey) { $headers["X-Device-Key"] = $DeviceKey }
+    $res = Invoke-RestMethod -Method POST -Uri "$PiWebUrl/api/ai/remote-host" -Headers $headers -Body $body -ContentType "application/json" -TimeoutSec 6
     Write-Host "[OK] Pi da ket noi Camera AI: host=$($res.host):$($res.port) (online=$($res.running))" -ForegroundColor Green
   } catch {
     Write-Host "[CHU Y] Chua lien ket duoc remote-host toi Pi (co the Pi chua cap nhat code moi): $($_.Exception.Message)" -ForegroundColor Yellow

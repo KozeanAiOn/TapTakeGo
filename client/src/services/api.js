@@ -24,6 +24,24 @@ export function setAuthToken(token) {
     sessionStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(TOKEN_STORAGE_KEY);
   }
+  try {
+    if (socket) {
+      socket.auth = { token: token || '' };
+      if (socket.connected) {
+        socket.disconnect().connect();
+      }
+    }
+  } catch {
+    // ignore before socket init
+  }
+}
+
+export function buildAuthenticatedUrl(endpoint) {
+  const baseUrl = resolveApiUrl(endpoint);
+  const token = getAuthToken();
+  if (!token) return baseUrl;
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  return `${baseUrl}${sep}token=${encodeURIComponent(token)}`;
 }
 
 export function isNativeApp() {
@@ -80,7 +98,8 @@ const SOCKET_URL =
 export const socket = io(SOCKET_URL, {
   transports: ['websocket', 'polling'],
   reconnectionAttempts: 10,
-  reconnectionDelay: 1000
+  reconnectionDelay: 1000,
+  auth: { token: getAuthToken() }
 });
 
 export async function apiFetch(endpoint, options = {}) {
@@ -99,6 +118,22 @@ export async function apiFetch(endpoint, options = {}) {
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const isAuthEndpoint = /\/auth\/(login|register)\b/i.test(String(endpoint || ''));
+    if (response.status === 401 && token && !isAuthEndpoint && typeof window !== 'undefined') {
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+      sessionStorage.removeItem('ttg_user');
+      localStorage.removeItem('ttg_user');
+      window.dispatchEvent(
+        new CustomEvent('ttg:auth-expired', {
+          detail: {
+            message:
+              data.message ||
+              'Phiên đăng nhập đã hết hạn hoặc không còn hợp lệ. Vui lòng đăng nhập lại.'
+          }
+        })
+      );
+    }
     throw new Error(data.message || `Lỗi yêu cầu: ${response.status}`);
   }
   return data;

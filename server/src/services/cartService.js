@@ -1,6 +1,7 @@
 import store from '../db/store.js';
 import { generateVietQR } from './qrService.js';
 import { resolveShopperFromCamera, syncCustomerExitToCamera } from '../routes/aiRoutes.js';
+import { sanitizePublicCart } from '../utils/security.js';
 
 let ioInstance = null;
 let mqttPublishFn = null;
@@ -149,6 +150,14 @@ export function registerMQTTPublisher(publisher) {
  */
 export function emitRealtime(event, data) {
   if (ioInstance) {
+    if (event === 'cart_updated' && data && typeof data === 'object') {
+      ioInstance.emit(event, sanitizePublicCart(data));
+      return;
+    }
+    if (event === 'customer_at_gate' && data?.cart) {
+      ioInstance.emit(event, { ...data, cart: sanitizePublicCart(data.cart) });
+      return;
+    }
     ioInstance.emit(event, data);
   }
 }
@@ -918,8 +927,9 @@ export async function processPaymentWebhook(paymentPayload) {
     }
   });
 
-  // Mark cart as Completed
+  // Mark cart as Completed and release heavy base64 QR payload
   cart.status = 'Completed';
+  cart.vietQR = null;
   cart.updated_at = new Date().toISOString();
 
   // Mark ONLY this specific customer as left the store
