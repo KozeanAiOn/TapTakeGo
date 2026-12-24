@@ -34,11 +34,11 @@ function persistAiState() {
   store.saveDataDebounced(300);
 }
 let aiConfig = {
-  host: process.env.AI_SERVICE_HOST || '127.0.0.1',
-  port: Number(process.env.AI_SERVICE_PORT) || 5001,
+  host: process.env.AI_SERVICE_HOST || store.data.aiState.remoteHost || '127.0.0.1',
+  port: Number(process.env.AI_SERVICE_PORT || store.data.aiState.remotePort) || 5001,
   source: 1, // Shelf / Product camera (Iriun Webcam #1)
-  dual_cam: false,
-  person_source: 0, // Dedicated Customer Re-ID camera (Laptop / Overview)
+  dual_cam: true,
+  person_source: 0, // Dedicated Customer Re-ID camera (Webcam Laptop)
   device: '0',
   mode: 'both', // 'both', 'products', 'person'
   conf: 0.35,
@@ -367,6 +367,9 @@ router.post('/remote-host', guardHardwareDevice, async (req, res) => {
     }
     aiConfig.port = p;
   }
+  store.data.aiState.remoteHost = aiConfig.host;
+  store.data.aiState.remotePort = aiConfig.port;
+  persistAiState();
   const liveStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
   console.log(`[AI Vision] Configured AI service target -> http://${aiConfig.host}:${aiConfig.port} (online=${Boolean(liveStats)})`);
   res.json({
@@ -408,9 +411,11 @@ router.post('/start', requireAdmin, async (req, res) => {
   // If this server is running on Linux (e.g. Raspberry Pi) without local AI venv, guide user to start AI on Laptop
   const hasLocalAi = fs.existsSync(localVenvPython) || fs.existsSync(fallbackPython) || Boolean(process.env.PYTHON_PATH);
   if (aiConfig.host !== '127.0.0.1' || !hasLocalAi) {
+    const msg = `Chưa kết nối được Camera AI tại ${aiConfig.host}:${aiConfig.port}. Hãy mở CHAY_HE_THONG.bat trên máy tính (chọn mục 1) để bật Camera AI!`;
     return res.status(400).json({
       success: false,
-      error: `Chưa kết nối được Camera AI tại ${aiConfig.host}:${aiConfig.port}. Hãy mở CHAY_HE_THONG.bat trên máy tính GPU (mục 1) để chạy Camera AI!`
+      message: msg,
+      error: msg
     });
   }
 

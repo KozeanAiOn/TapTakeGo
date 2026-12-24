@@ -134,7 +134,7 @@ export async function apiFetch(endpoint, options = {}) {
         })
       );
     }
-    throw new Error(data.message || `Lỗi yêu cầu: ${response.status}`);
+    throw new Error(data.message || data.error || `Lỗi yêu cầu: ${response.status}`);
   }
   return data;
 }
