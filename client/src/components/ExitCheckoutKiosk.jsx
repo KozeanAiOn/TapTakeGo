@@ -513,14 +513,16 @@ export default function ExitCheckoutKiosk() {
           Cổng tự động mở ngay khi xác nhận thanh toán
         </div>
 
-        <button
-          onClick={handleSimulatePayment}
-          disabled={loading}
-          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.99]"
-        >
-          <CheckCircle2 className="w-4 h-4" />
-          Mô phỏng thanh toán #{activeCart.order_code}
-        </button>
+        {settings?.demo_mode_enabled && (
+          <button
+            onClick={handleSimulatePayment}
+            disabled={loading}
+            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition active:scale-[0.99]"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            Mô phỏng thanh toán #{activeCart.order_code}
+          </button>
+        )}
       </div>
     </div>
   );

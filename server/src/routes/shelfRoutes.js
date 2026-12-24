@@ -1,5 +1,6 @@
 import express from 'express';
 import store from '../db/store.js';
+import { requireAdmin } from '../utils/security.js';
 import {
   emitRealtime,
   handleAbsoluteWeightReading,
@@ -127,7 +128,7 @@ router.get('/physical', (req, res) => {
 });
 
 // Add new physical shelf
-router.post('/physical', (req, res) => {
+router.post('/physical', requireAdmin, (req, res) => {
   const { name, description, rows = 3, cols = 3 } = req.body;
   if (!store.data.physicalShelves) store.data.physicalShelves = [];
 
@@ -149,7 +150,7 @@ router.post('/physical', (req, res) => {
 });
 
 // Delete physical shelf
-router.delete('/physical/:shelfId', (req, res) => {
+router.delete('/physical/:shelfId', requireAdmin, (req, res) => {
   const { shelfId } = req.params;
   if (!store.data.physicalShelves || store.data.physicalShelves.length <= 1) {
     return res.status(400).json({ success: false, message: 'Phải duy trì ít nhất 1 kệ hàng vật lý trong hệ thống!' });
@@ -170,7 +171,7 @@ router.delete('/physical/:shelfId', (req, res) => {
 });
 
 // Configure or upsert a specific slot in 3x3 matrix
-router.post('/configure-slot', (req, res) => {
+router.post('/configure-slot', requireAdmin, (req, res) => {
   const {
     shelf_id = 'SHELF_01',
     slot_number,
@@ -314,7 +315,7 @@ router.post('/configure-slot', (req, res) => {
 });
 
 // Clear/Release slot
-router.delete('/slot/:shelfId/:slotNumber', (req, res) => {
+router.delete('/slot/:shelfId/:slotNumber', requireAdmin, (req, res) => {
   const { shelfId, slotNumber } = req.params;
   const num = Number(slotNumber);
 
@@ -331,7 +332,7 @@ router.delete('/slot/:shelfId/:slotNumber', (req, res) => {
 });
 
 // Create new shelf slot
-router.post('/', (req, res) => {
+router.post('/', requireAdmin, (req, res) => {
   const { slot_id, product_id, current_total_weight, expected_unit_weight } = req.body;
   if (!slot_id || !product_id) {
     return res.status(400).json({ success: false, message: 'Thiếu slot_id hoặc product_id' });
@@ -363,7 +364,7 @@ router.post('/', (req, res) => {
 });
 
 // Update shelf slot mapping / weight
-router.put('/:id', (req, res) => {
+router.put('/:id', requireAdmin, (req, res) => {
   const index = store.data.shelfSlots.findIndex((s) => s._id === req.params.id || s.slot_id === req.params.id);
   if (index === -1) {
     return res.status(404).json({ success: false, message: 'Không tìm thấy kệ/slot' });
@@ -389,7 +390,7 @@ router.put('/:id', (req, res) => {
 });
 
 // Restock or adjust a slot
-router.post('/:id/restock', (req, res) => {
+router.post('/:id/restock', requireAdmin, (req, res) => {
   const slot = store.data.shelfSlots.find((s) => s._id === req.params.id || s.slot_id === req.params.id);
   if (!slot) return res.status(404).json({ success: false, message: 'Không tìm thấy kệ/slot' });
 
@@ -426,7 +427,7 @@ router.post('/:id/restock', (req, res) => {
 });
 
 // Delete slot
-router.delete('/:id', (req, res) => {
+router.delete('/:id', requireAdmin, (req, res) => {
   const index = store.data.shelfSlots.findIndex((s) => s._id === req.params.id || s.slot_id === req.params.id);
   if (index === -1) return res.status(404).json({ success: false, message: 'Không tìm thấy kệ/slot' });
 

@@ -2,6 +2,7 @@ import express from 'express';
 import store from '../db/store.js';
 import { processScan, getGateState, normalizeUID, resetCooldown } from '../services/gateService.js';
 import { emitRealtime } from '../services/cartService.js';
+import { hashPassword, requireAdmin } from '../utils/security.js';
 
 const router = express.Router();
 
@@ -22,7 +23,7 @@ router.post('/scan', async (req, res) => {
 });
 
 // 2. Get full gate state (customers, visits, events, cooldowns)
-router.get('/state', (req, res) => {
+router.get('/state', requireAdmin, (req, res) => {
   try {
     const state = getGateState();
     return res.json(state);
@@ -53,8 +54,8 @@ function checkRfidAvailability(req, res) {
 router.get('/check-uid/:uid', checkRfidAvailability);
 router.post('/check-uid', checkRfidAvailability);
 
-// 3. Register a new RFID card / customer
-router.post('/customers', (req, res) => {
+// 3. Register a new RFID card / customer (Admin)
+router.post('/customers', requireAdmin, (req, res) => {
   try {
     const { name, uid, phone_number, note } = req.body;
     const normUid = normalizeUID(uid);
@@ -71,7 +72,7 @@ router.post('/customers', (req, res) => {
       _id: 'usr_' + Date.now().toString(36),
       name: name.trim(),
       phone_number: (phone_number || ('09' + Math.floor(10000000 + Math.random() * 90000000))).trim(),
-      password: '123',
+      password: hashPassword('123'),
       rfid_card_id: normUid,
       role: 'customer',
       is_in_store: false,
@@ -90,8 +91,8 @@ router.post('/customers', (req, res) => {
   }
 });
 
-// 4. Update customer / RFID card
-router.put('/customers/:id', (req, res) => {
+// 4. Update customer / RFID card (Admin)
+router.put('/customers/:id', requireAdmin, (req, res) => {
   try {
     const { id } = req.params;
     const { name, uid, phone_number, note } = req.body;
@@ -125,8 +126,8 @@ router.put('/customers/:id', (req, res) => {
   }
 });
 
-// 5. Delete customer card
-router.delete('/customers/:id', (req, res) => {
+// 5. Delete customer card (Admin)
+router.delete('/customers/:id', requireAdmin, (req, res) => {
   try {
     const { id } = req.params;
     const index = store.data.users.findIndex((u) => u._id === id || normalizeUID(u.rfid_card_id) === normalizeUID(id));
@@ -151,8 +152,8 @@ router.post('/reset-cooldown', (req, res) => {
   return res.json({ ok: true, message: uid ? `Đã đặt lại bộ đếm cho ${uid}` : 'Đã xóa bộ đếm toàn bộ thẻ' });
 });
 
-// 7. Clear RFID scan event log history
-router.delete('/events', (req, res) => {
+// 7. Clear RFID scan event log history (Admin)
+router.delete('/events', requireAdmin, (req, res) => {
   const count = (store.data.gateEvents || []).length;
   store.data.gateEvents = [];
   store.saveData();
@@ -160,8 +161,8 @@ router.delete('/events', (req, res) => {
   return res.json({ ok: true, removed: count, message: `Đã xóa ${count} dòng nhật ký quẹt thẻ` });
 });
 
-// 8. Export visits CSV
-router.get('/export.csv', (req, res) => {
+// 8. Export visits CSV (Admin)
+router.get('/export.csv', requireAdmin, (req, res) => {
   try {
     const visits = store.data.gateVisits || [];
     const header = ['Lượt', 'Mã khách', 'Tên khách', 'UID', 'Giờ quét vào', 'Giờ quét ra', 'Trạng thái', 'Nguồn'];

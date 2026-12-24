@@ -10,6 +10,8 @@ import { fileURLToPath } from 'url';
 import store from './db/store.js';
 import { registerSocketIO, getActiveCart, handleAbsoluteWeightReading } from './services/cartService.js';
 import { initMQTT } from './services/mqttService.js';
+import { startPiUsbRfidWatcher } from './services/serialRfidService.js';
+import { attachAuth } from './utils/security.js';
 
 import authRoutes from './routes/authRoutes.js';
 import productRoutes from './routes/productRoutes.js';
@@ -48,6 +50,7 @@ registerSocketIO(io);
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(attachAuth);
 
 // Serve uploaded product images
 const uploadsDir = path.join(__dirname, '../data/uploads');
@@ -174,9 +177,10 @@ async function bootstrap() {
     console.log('ℹ️ [Database] Running with Local JSON Data Store (data/store.json).');
   }
 
-  // 2. Initialize MQTT Broker & Client
+  // 2. Initialize MQTT Broker & Client + Pi USB RFID Watcher
   const mqttBrokerUrl = process.env.MQTT_BROKER_URL || 'mqtt://127.0.0.1:1883';
   await initMQTT(mqttBrokerUrl);
+  startPiUsbRfidWatcher();
 
   // 3. Start Express HTTP Server
   server.listen(PORT, () => {

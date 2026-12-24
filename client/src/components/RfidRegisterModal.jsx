@@ -256,7 +256,7 @@ export default function RfidRegisterModal({
       setSuccessMsg(msg);
       await stopLocalSerial();
       setTimeout(() => {
-        onCreated?.(res.user, msg);
+        onCreated?.(res.user, msg, res.token || null);
         onClose?.();
       }, 450);
     } catch (err) {

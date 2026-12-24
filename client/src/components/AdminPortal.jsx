@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch, formatVND, socket, resolveImageUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import RfidRegisterModal from './RfidRegisterModal';
+import AdminDashboardTab from './admin/AdminDashboardTab';
+import AdminProductsTab from './admin/AdminProductsTab';
+import AdminOrdersTab from './admin/AdminOrdersTab';
+import AdminSettingsTab from './admin/AdminSettingsTab';
 import { 
   LayoutDashboard, 
   Package, 
@@ -19,10 +23,9 @@ import {
   Save, 
   RotateCcw,
   Sparkles,
-  Eye,
-  EyeOff,
   Key,
   Shield,
+  ShieldCheck,
   UserPlus,
   Scale,
   Sliders,
@@ -50,7 +53,6 @@ export default function AdminPortal() {
   const [orders, setOrders] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [allAccounts, setAllAccounts] = useState([]);
-  const [showPasswords, setShowPasswords] = useState({});
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
   const [addAccountScan, setAddAccountScan] = useState(null);
   const [selectedCustomerHistory, setSelectedCustomerHistory] = useState(null);
@@ -173,7 +175,8 @@ export default function AdminPortal() {
     account_name: '',
     sepay_token: '',
     store_name: '',
-    address: ''
+    address: '',
+    demo_mode_enabled: false
   });
 
   useEffect(() => {
@@ -684,10 +687,6 @@ export default function AdminPortal() {
     }
   };
 
-  const toggleShowPassword = (id) => {
-    setShowPasswords((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
   const handleResetUserPassword = async (userId, userName) => {
     const newPass = window.prompt(`Nhập mật khẩu mới cho tài khoản ${userName}:`, '123456');
     if (!newPass) return;
@@ -955,7 +954,10 @@ export default function AdminPortal() {
       const res = await apiFetch('/settings');
       if (res.data) {
         setSettings(res.data);
-        setSettingsForm(res.data);
+        setSettingsForm({
+          ...res.data,
+          demo_mode_enabled: Boolean(res.data.demo_mode_enabled)
+        });
       }
     } catch (err) {
       console.warn(err);
@@ -1445,319 +1447,31 @@ export default function AdminPortal() {
 
       {/* TAB 1: DASHBOARD */}
       {activeTab === 'dashboard' && (
-        <div className="space-y-5">
-          {/* 4 Stat Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
-                <DollarSign className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-[#6E6E73] font-medium">Doanh thu hôm nay</p>
-                <p className="text-xl font-bold text-[#1D1D1F] tabular-nums">{formatVND(todayRevenue)}</p>
-              </div>
-            </div>
-
-            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-[#0071E3]/10 text-[#0071E3] flex items-center justify-center shrink-0">
-                <FileText className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-[#6E6E73] font-medium">Hóa đơn</p>
-                <p className="text-xl font-bold text-[#1D1D1F] tabular-nums">{orders.length} đơn</p>
-              </div>
-            </div>
-
-            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
-              <div className="w-11 h-11 rounded-xl bg-slate-900/[0.06] text-[#1D1D1F] flex items-center justify-center shrink-0">
-                <Users className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-[#6E6E73] font-medium">Đang mua sắm</p>
-                <p className="text-xl font-bold text-[#1D1D1F] tabular-nums">{activeShopperCount} khách</p>
-              </div>
-            </div>
-
-            <div className="apple-card p-5 rounded-2xl flex items-center gap-3.5">
-              <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${
-                lowStockShelves.length > 0 ? 'bg-rose-500/10 text-rose-600' : 'bg-[#EFEFF4] text-[#6E6E73]'
-              }`}>
-                <AlertTriangle className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-xs text-[#6E6E73] font-medium">Kệ cần bổ sung</p>
-                <p className={`text-xl font-bold tabular-nums ${lowStockShelves.length > 0 ? 'text-rose-600' : 'text-[#1D1D1F]'}`}>
-                  {lowStockShelves.length} kệ
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Shelf Realtime Health Matrix */}
-          <div className="apple-card p-5 sm:p-6 rounded-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="font-bold text-[#1D1D1F] text-sm flex items-center gap-2">
-                <Layers className="w-4 h-4 text-[#0071E3]" />
-                Trạng thái kệ hàng
-              </h2>
-              <span className="text-[11px] text-[#6E6E73] font-mono">HX711</span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              {shelves.map((slot) => {
-                const isLow = slot.status === 'Needs Restock';
-                return (
-                  <div key={slot._id} className={`p-4 rounded-2xl border transition-all ${
-                    isLow ? 'bg-rose-50/70 border-rose-200' : 'bg-[#F5F5F7] border-black/[0.06]'
-                  }`}>
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="font-mono font-semibold text-xs bg-[#1D1D1F] text-white px-2.5 py-0.5 rounded-md">
-                        {slot.slot_id}
-                      </span>
-                      <span className={`text-xs font-semibold px-2.5 py-0.5 rounded-full ${
-                        isLow ? 'bg-rose-100 text-rose-700' : 'bg-emerald-500/10 text-emerald-700'
-                      }`}>
-                        {isLow ? 'Sắp Hết' : 'Bình Thường'}
-                      </span>
-                    </div>
-
-                    <h4 className="font-semibold text-[#1D1D1F] text-sm truncate">{slot.product?.name || 'Chưa gán SP'}</h4>
-                    <p className="text-xs text-[#6E6E73] mb-3">
-                      Ước tính còn: <strong className="text-[#1D1D1F] font-semibold">{slot.estimated_quantity} món</strong>
-                    </p>
-
-                    <div className="flex justify-between items-center text-xs font-mono text-[#6E6E73] bg-white p-2.5 rounded-xl border border-black/[0.06] mb-3">
-                      <span>Cân nặng</span>
-                      <strong className="text-[#0071E3] font-semibold">{slot.current_total_weight}g</strong>
-                    </div>
-
-                    {isLow && (
-                      <button
-                        onClick={() => handleRestockShelf(slot.slot_id, 10)}
-                        className="w-full py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" /> Nạp Đầy Kệ (10 Món)
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
+        <AdminDashboardTab
+          todayRevenue={todayRevenue}
+          orders={orders}
+          activeShopperCount={activeShopperCount}
+          lowStockShelves={lowStockShelves}
+          shelves={shelves}
+          handleRestockShelf={handleRestockShelf}
+        />
       )}
 
       {/* TAB 2: PRODUCTS */}
       {activeTab === 'products' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left Form: Add / Edit Product */}
-          <div className="lg:col-span-4 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm h-fit">
-            <h3 className="font-bold text-slate-900 text-base mb-4 flex items-center gap-2">
-              {editingProductId ? <Edit3 className="w-5 h-5 text-blue-600" /> : <Plus className="w-5 h-5 text-blue-600" />}
-              {editingProductId ? 'Chỉnh Sửa Sản Phẩm' : 'Thêm Sản Phẩm Mới'}
-            </h3>
-
-            <form onSubmit={handleSaveProduct} className="space-y-3">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Tên sản phẩm *</label>
-                <input
-                  type="text"
-                  required
-                  value={productForm.name}
-                  onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
-                  placeholder="VD: Coca Cola Sleek 330ml"
-                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Mã SKU</label>
-                  <input
-                    type="text"
-                    value={productForm.sku}
-                    onChange={(e) => setProductForm({ ...productForm, sku: e.target.value })}
-                    placeholder="BEV-COCA-330"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Cân nặng chuẩn (g) *</label>
-                  <input
-                    type="number"
-                    required
-                    value={productForm.weight_per_unit}
-                    onChange={(e) => setProductForm({ ...productForm, weight_per_unit: e.target.value })}
-                    placeholder="390"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Đơn giá (VND) *</label>
-                  <input
-                    type="number"
-                    required
-                    value={productForm.price}
-                    onChange={(e) => setProductForm({ ...productForm, price: e.target.value })}
-                    placeholder="12000"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">Số lượng tồn kho</label>
-                  <input
-                    type="number"
-                    value={productForm.stock}
-                    onChange={(e) => setProductForm({ ...productForm, stock: e.target.value })}
-                    placeholder="20"
-                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Ảnh sản phẩm (Link URL hoặc Tải từ máy)</label>
-                <div className="flex items-center gap-2.5">
-                  <img
-                    src={resolveImageUrl(productForm.image)}
-                    onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
-                    alt="Xem trước sản phẩm"
-                    className="w-11 h-11 object-cover rounded-xl bg-slate-100 border border-slate-200 shrink-0"
-                  />
-                  <div className="flex-1 space-y-1.5 min-w-0">
-                    <input
-                      type="text"
-                      value={productForm.image}
-                      onChange={(e) => setProductForm({ ...productForm, image: e.target.value })}
-                      placeholder="https://... hoặc tải ảnh từ máy"
-                      className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                    <div className="flex items-center gap-1.5">
-                      <label className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold cursor-pointer transition">
-                        <Upload className="w-3 h-3" />
-                        {uploadingImage ? 'Đang tải...' : 'Tải ảnh từ máy'}
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          disabled={uploadingImage}
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) {
-                              handleUploadImageFile(file, (url) => setProductForm((prev) => ({ ...prev, image: url })));
-                            }
-                            e.target.value = '';
-                          }}
-                        />
-                      </label>
-                      {productForm.image && (
-                        <button
-                          type="button"
-                          onClick={() => setProductForm({ ...productForm, image: '' })}
-                          className="px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                        >
-                          Xóa ảnh
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="pt-2 flex gap-2">
-                <button
-                  type="submit"
-                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md transition"
-                >
-                  {editingProductId ? 'Lưu Thay Đổi' : 'Thêm Vào Kho'}
-                </button>
-                {editingProductId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingProductId(null);
-                      setProductForm({ name: '', sku: '', barcode: '', price: '', weight_per_unit: '', stock: '', image: '', category: 'Nước giải khát' });
-                    }}
-                    className="px-4 py-2.5 bg-slate-200 text-slate-700 rounded-xl text-sm font-semibold"
-                  >
-                    Hủy
-                  </button>
-                )}
-              </div>
-            </form>
-          </div>
-
-          {/* Right Table: Product List */}
-          <div className="lg:col-span-8 bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-              <h3 className="font-bold text-slate-900 text-base">Danh Mục Sản Phẩm ({products.length})</h3>
-              <button
-                type="button"
-                onClick={handleRestoreDefaultProducts}
-                className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
-                title="Khôi phục lại các sản phẩm mẫu (Coca, RedBull, Lay's, Aquafina, Vật 48g)"
-              >
-                <RotateCcw className="w-3.5 h-3.5" /> Khôi Phục Sản Phẩm Mẫu
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-100 text-slate-800 uppercase font-bold text-[11px]">
-                  <tr>
-                    <th className="p-3 rounded-l-xl">Sản Phẩm</th>
-                    <th className="p-3">SKU</th>
-                    <th className="p-3">Cân Nặng</th>
-                    <th className="p-3">Giá Bán</th>
-                    <th className="p-3">Kho</th>
-                    <th className="p-3 rounded-r-xl text-right">Thao Tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {products.map((p) => (
-                    <tr key={p._id} className="hover:bg-slate-50 transition">
-                      <td className="p-3 flex items-center gap-3">
-                        <img
-                          src={resolveImageUrl(p.image)}
-                          onError={(e) => { e.currentTarget.src = PRODUCT_PLACEHOLDER_IMAGE; }}
-                          alt={p.name}
-                          className="w-10 h-10 object-cover rounded-lg bg-slate-100 border"
-                        />
-                        <div>
-                          <p className="font-bold text-slate-900 text-sm">{p.name}</p>
-                          <span className="text-[10px] text-slate-400">{p.category}</span>
-                        </div>
-                      </td>
-                      <td className="p-3 font-mono">{p.sku}</td>
-                      <td className="p-3 font-mono font-bold text-blue-600">{p.weight_per_unit}g</td>
-                      <td className="p-3 font-bold text-slate-900">{formatVND(p.price)}</td>
-                      <td className="p-3 font-mono">{p.stock}</td>
-                      <td className="p-3 text-right space-x-1">
-                        <button
-                          onClick={() => handleEditProduct(p)}
-                          className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                          title="Sửa"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteProduct(p._id)}
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                          title="Xóa"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
+        <AdminProductsTab
+          products={products}
+          productForm={productForm}
+          setProductForm={setProductForm}
+          editingProductId={editingProductId}
+          setEditingProductId={setEditingProductId}
+          uploadingImage={uploadingImage}
+          handleUploadImageFile={handleUploadImageFile}
+          handleSaveProduct={handleSaveProduct}
+          handleEditProduct={handleEditProduct}
+          handleDeleteProduct={handleDeleteProduct}
+          handleRestoreDefaultProducts={handleRestoreDefaultProducts}
+        />
       )}
 
       {/* TAB 3: SHELVES - PHYSICAL SHELVES & 3X3 SCALE MATRIX */}
@@ -2271,188 +1985,21 @@ export default function AdminPortal() {
 
       {/* TAB 4: ORDERS */}
       {activeTab === 'orders' && (
-        <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="font-bold text-slate-900 text-base">Đơn hàng ({orders.length})</h3>
-            <div className="flex items-center gap-3">
-              <button
-                onClick={fetchOrders}
-                className="text-xs text-blue-600 hover:underline flex items-center gap-1 font-bold"
-              >
-                <RefreshCw className="w-3.5 h-3.5" /> Làm mới
-              </button>
-              <button
-                onClick={handleClearOrders}
-                disabled={orders.length === 0}
-                className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-600 text-xs font-bold flex items-center gap-1 transition"
-                title="Xóa toàn bộ lịch sử thanh toán"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> Xóa
-              </button>
-            </div>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-100 text-slate-800 uppercase font-bold text-[11px]">
-                <tr>
-                  <th className="p-3 rounded-l-xl">Mã Đơn</th>
-                  <th className="p-3">Khách Hàng</th>
-                  <th className="p-3">Chi Tiết Hàng</th>
-                  <th className="p-3">Tổng Tiền</th>
-                  <th className="p-3">Trạng Thái</th>
-                  <th className="p-3">Thời Gian</th>
-                  <th className="p-3 rounded-r-xl text-right">Xử Lý Khiếu Nại</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {orders.map((o) => (
-                  <tr key={o._id} className="hover:bg-slate-50 transition">
-                    <td className="p-3 font-mono font-bold text-blue-600">#{o.order_code}</td>
-                    <td className="p-3">
-                      <p className="font-bold text-slate-900">{o.customer_name || 'Khách vãng lai'}</p>
-                      <span className="text-[10px] text-slate-400">{o.phone_number}</span>
-                    </td>
-                    <td className="p-3">
-                      <ul className="space-y-0.5">
-                        {o.items.map((i, idx) => (
-                          <li key={idx} className="text-slate-600">
-                            • {i.name} x<strong>{i.quantity}</strong>
-                          </li>
-                        ))}
-                      </ul>
-                    </td>
-                    <td className="p-3 font-extrabold text-slate-900 text-sm">{formatVND(o.total_amount)}</td>
-                    <td className="p-3">
-                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                        o.payment_status === 'Completed'
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : o.payment_status === 'Refunded'
-                          ? 'bg-rose-100 text-rose-700'
-                          : 'bg-amber-100 text-amber-700'
-                      }`}>
-                        {o.payment_status === 'Completed' ? 'Thành công' : o.payment_status === 'Refunded' ? 'Đã hoàn tiền' : 'Chờ xử lý'}
-                      </span>
-                    </td>
-                    <td className="p-3 text-slate-400">{new Date(o.created_at).toLocaleString('vi-VN')}</td>
-                    <td className="p-3 text-right">
-                      {o.payment_status === 'Completed' ? (
-                        <button
-                          onClick={() => handleRefundOrder(o._id)}
-                          className="px-3 py-1 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-lg font-bold text-xs transition"
-                        >
-                          Hoàn Tiền / Hủy
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-slate-400 italic">Đã xử lý</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <AdminOrdersTab
+          orders={orders}
+          fetchOrders={fetchOrders}
+          handleClearOrders={handleClearOrders}
+          handleRefundOrder={handleRefundOrder}
+        />
       )}
 
       {/* TAB 5: SETTINGS */}
       {activeTab === 'settings' && (
-        <div className="max-w-2xl bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
-          <h3 className="font-bold text-slate-900 text-base mb-4 flex items-center gap-2">
-            <SettingsIcon className="w-4 h-4 text-blue-600" />
-            Ngân hàng VietQR &amp; SePay
-          </h3>
-
-          <form onSubmit={handleSaveSettings} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Mã Ngân Hàng (Bank BIN/Shortcode) *</label>
-                <select
-                  value={settingsForm.bank_id}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, bank_id: e.target.value })}
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-semibold focus:outline-none"
-                >
-                  <option value="MB">MBBank (Ngân hàng Quân Đội)</option>
-                  <option value="VCB">Vietcombank (Ngoại Thương)</option>
-                  <option value="TCB">Techcombank (Kỹ Thương)</option>
-                  <option value="ACB">ACB (Á Châu)</option>
-                  <option value="TPB">TPBank (Tiên Phong)</option>
-                  <option value="VPB">VPBank (Việt Nam Thịnh Vượng)</option>
-                  <option value="BIDV">BIDV (Đầu Tư & Phát Triển)</option>
-                  <option value="ICB">VietinBank (Công Thương)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">Số Tài Khoản Ngân Hàng *</label>
-                <input
-                  type="text"
-                  required
-                  value={settingsForm.bank_account}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, bank_account: e.target.value })}
-                  placeholder="090123456789"
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-mono font-bold focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-bold text-slate-700 block mb-1">Tên Chủ Tài Khoản (Không dấu) *</label>
-              <input
-                type="text"
-                required
-                value={settingsForm.account_name}
-                onChange={(e) => setSettingsForm({ ...settingsForm, account_name: e.target.value })}
-                placeholder="TAP TAKE GO STORE"
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-bold uppercase focus:outline-none"
-              />
-            </div>
-
-            <div className="border-t border-slate-200 pt-4">
-              <label className="text-xs font-bold text-slate-700 block mb-1">
-                SePay Webhook Token / API Secret
-              </label>
-              <input
-                type="text"
-                value={settingsForm.sepay_token}
-                onChange={(e) => setSettingsForm({ ...settingsForm, sepay_token: e.target.value })}
-                placeholder="Nhập secret token từ SePay dashboard"
-                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-300 font-mono focus:outline-none"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">
-                Địa chỉ Webhook cấu hình trên SePay:{' '}
-                <code className="bg-slate-100 px-1.5 py-0.5 rounded text-blue-600 font-bold break-all">
-                  {(typeof window !== 'undefined' ? window.location.origin : 'https://taptakego.tail9f43b5.ts.net')}/api/webhook/payment
-                </code>
-              </p>
-            </div>
-
-            <div className="border-t border-slate-200 pt-4">
-              <label className="text-xs font-bold text-slate-700 block mb-1">Tên Cửa Hàng & Địa Chỉ</label>
-              <input
-                type="text"
-                value={settingsForm.store_name}
-                onChange={(e) => setSettingsForm({ ...settingsForm, store_name: e.target.value })}
-                placeholder="Tap Take Go - Cửa Hàng Số 1"
-                className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-300 mb-2 focus:outline-none"
-              />
-              <input
-                type="text"
-                value={settingsForm.address}
-                onChange={(e) => setSettingsForm({ ...settingsForm, address: e.target.value })}
-                placeholder="Địa chỉ..."
-                className="w-full px-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md transition flex items-center justify-center gap-2"
-            >
-              <Save className="w-4 h-4" /> Lưu Cấu Hình Ngân Hàng
-            </button>
-          </form>
-        </div>
+        <AdminSettingsTab
+          settingsForm={settingsForm}
+          setSettingsForm={setSettingsForm}
+          handleSaveSettings={handleSaveSettings}
+        />
       )}
 
       {/* TAB 6: CUSTOMERS MONITORING & ACCOUNT DIRECTORY */}
@@ -2649,7 +2196,6 @@ export default function AdminPortal() {
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {allAccounts.map((acc) => {
-                    const isVisible = showPasswords[acc._id];
                     const isAdmin = acc.role === 'admin';
                     const matchedCustomer = !isAdmin ? customers.find((c) => c._id === acc._id) : null;
                     return (
@@ -2681,19 +2227,16 @@ export default function AdminPortal() {
                         </td>
 
                         <td className="p-3">
-                          <div className="inline-flex items-center gap-2 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
-                            <span className="font-mono font-bold text-slate-800">
-                              {isVisible ? acc.password : '••••••••'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => toggleShowPassword(acc._id)}
-                              className="text-slate-400 hover:text-slate-700 transition"
-                              title={isVisible ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
-                            >
-                              {isVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold ${
+                              acc.has_password === false
+                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            }`}
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            {acc.has_password === false ? 'Chưa đặt' : 'Đã mã hóa (scrypt)'}
+                          </span>
                         </td>
 
                         <td className="p-3 font-mono font-bold text-slate-700 text-xs">

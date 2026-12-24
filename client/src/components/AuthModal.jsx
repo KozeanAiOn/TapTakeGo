@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { apiFetch } from '../services/api';
+import { apiFetch, setAuthToken } from '../services/api';
 import BrandLogo from './BrandLogo';
 import RfidRegisterModal from './RfidRegisterModal';
 import { User, Lock, X, CheckCircle2, Eye, EyeOff } from 'lucide-react';
@@ -21,7 +21,8 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
       <RfidRegisterModal
         isOpen={true}
         onClose={() => setTab('login')}
-        onCreated={(user) => {
+        onCreated={(user, _msg, token) => {
+          if (token) setAuthToken(token);
           setTab('login');
           onLoginSuccess(user);
           onClose();
@@ -43,6 +44,7 @@ export default function AuthModal({ isOpen, onClose, onLoginSuccess }) {
         method: 'POST',
         body: JSON.stringify({ username: loginUsername, password: loginPassword })
       });
+      if (res.token) setAuthToken(res.token);
       setSuccessMsg('Đăng nhập thành công!');
       setTimeout(() => {
         onLoginSuccess(res.user);

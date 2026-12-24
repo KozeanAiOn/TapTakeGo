@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { apiFetch, formatVND, socket, resolveApiUrl, resolveImageUrl, getStaticVietQrUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
+import { apiFetch, getAuthToken, formatVND, socket, resolveApiUrl, resolveImageUrl, getStaticVietQrUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
 import { 
   Smartphone, 
   ShoppingBag, 
@@ -191,6 +191,7 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
   };
 
   const loadDefaultCustomer = async () => {
+    if (!getAuthToken()) return;
     try {
       const res = await apiFetch('/auth/users');
       const firstCustomer = res.data?.find((u) => u.role !== 'admin') || res.data?.[0];
@@ -622,14 +623,16 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                         </div>
                       </div>
 
-                      <button
-                        onClick={handleCustomerSimulatePayment}
-                        disabled={checkoutLoading}
-                        className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        Mô phỏng đã thanh toán
-                      </button>
+                      {settings?.demo_mode_enabled && (
+                        <button
+                          onClick={handleCustomerSimulatePayment}
+                          disabled={checkoutLoading}
+                          className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Mô phỏng đã thanh toán
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -933,14 +936,16 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
                   <span>Chỉ thanh toán cho đơn của {currentUser?.name}</span>
                 </div>
 
-                <button
-                  onClick={handleCustomerSimulatePayment}
-                  disabled={checkoutLoading}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  Mô phỏng đã thanh toán
-                </button>
+                {settings?.demo_mode_enabled && (
+                  <button
+                    onClick={handleCustomerSimulatePayment}
+                    disabled={checkoutLoading}
+                    className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Mô phỏng đã thanh toán
+                  </button>
+                )}
               </div>
             </div>
           )}

@@ -2,6 +2,14 @@ import express from 'express';
 import store from '../db/store.js';
 import { handleCustomerEntry, emitRealtime } from '../services/cartService.js';
 import { normalizeUID, resetCooldown } from '../services/gateService.js';
+import {
+  hashPassword,
+  verifyPassword,
+  isPasswordHashed,
+  signAuthToken,
+  requireAuth,
+  requireAdmin
+} from '../utils/security.js';
 
 const router = express.Router();
 
@@ -46,7 +54,7 @@ function createAccountRecord({ name, phone_number, password, rfid_card_id, role 
     _id: 'usr_' + Date.now().toString(36),
     name: String(name).trim(),
     phone_number: cleanPhone,
-    password: String(password).trim(),
+    password: hashPassword(String(password).trim()),
     rfid_card_id: normInputRfid || '',
     role: role || 'customer',
     is_in_store: false,
@@ -69,11 +77,13 @@ router.post('/register', (req, res) => {
   if (result.status !== 201) {
     return res.status(result.status).json(result.body);
   }
+  const token = signAuthToken(result.user);
   res.status(201).json({
     success: true,
     message: result.user.rfid_card_id
       ? `Đăng ký tài khoản và liên kết thẻ RFID ${result.user.rfid_card_id} thành công!`
       : 'Đăng ký tài khoản khách hàng thành công!',
+    token,
     user: sanitizeUser(result.user)
   });
 });
@@ -88,59 +98,46 @@ router.post('/login', (req, res) => {
     return res.status(400).json({ success: false, message: 'Vui lòng nhập tên đăng nhập/số điện thoại và mật khẩu' });
   }
 
-  // 2.1 Admin check: quanly1 / quanly1
-  if ((loginId === 'quanly1' || loginId === 'admin') && cleanPassword === 'quanly1') {
-    let admin = store.data.users.find((u) => u.username === 'quanly1' || u.phone_number === 'quanly1');
-    if (!admin) {
-      admin = {
-        _id: 'usr_admin',
-        username: 'quanly1',
-        phone_number: 'quanly1',
-        password: 'quanly1',
-        name: 'Quản Lý Cửa Hàng 1',
-        role: 'admin',
-        rfid_card_id: 'RFID_ADMIN_01',
-        is_in_store: false,
-        created_at: new Date().toISOString()
-      };
-      store.data.users.unshift(admin);
-      store.saveData();
-    }
-    return res.json({
-      success: true,
-      message: 'Đăng nhập Quản Lý thành công',
-      user: sanitizeUser(admin)
-    });
-  }
-
-  // 2.2 Customer check
-  const user = store.data.users.find(
+  let user = store.data.users.find(
     (u) => u.phone_number === loginId || u.username === loginId || u._id === loginId
   );
+  if (!user && loginId === 'admin') {
+    user = store.data.users.find((u) => u.role === 'admin');
+  }
 
-  if (!user || user.password !== cleanPassword) {
+  if (!user || !verifyPassword(cleanPassword, user.password)) {
     return res.status(401).json({
       success: false,
-      message: 'Số điện thoại hoặc mật khẩu không chính xác'
+      message: 'Tài khoản, số điện thoại hoặc mật khẩu không chính xác'
     });
   }
 
+  // Transparently upgrade any legacy unhashed password on successful login
+  if (!isPasswordHashed(user.password)) {
+    user.password = hashPassword(cleanPassword);
+    store.saveData();
+  }
+
+  const token = signAuthToken(user);
   res.json({
     success: true,
-    message: `Chào mừng ${user.name} trở lại!`,
+    message: user.role === 'admin'
+      ? 'Đăng nhập Quản Lý thành công'
+      : `Chào mừng ${user.name} trở lại!`,
+    token,
     user: sanitizeUser(user)
   });
 });
 
 // 3. ADMIN: CUSTOMERS REAL-TIME MONITORING & DIRECTORY
-// Displays full credentials (phone, password), in-store presence, live cart items, and order history
-router.get('/customers-monitoring', (req, res) => {
+// Strips sensitive password hashes; exposes has_password flag instead
+router.get('/customers-monitoring', requireAdmin, (req, res) => {
   const allAccounts = store.data.users.map((u) => ({
     _id: u._id,
     name: u.name,
     username: u.username || u.phone_number,
     phone_number: u.phone_number,
-    password: u.password || '123',
+    has_password: Boolean(u.password),
     role: u.role || 'customer',
     rfid_card_id: u.rfid_card_id,
     is_in_store: u.is_in_store || false,
@@ -184,7 +181,7 @@ router.get('/customers-monitoring', (req, res) => {
         _id: customer._id,
         name: customer.name,
         phone_number: customer.phone_number,
-        password: customer.password || '123',
+        has_password: Boolean(customer.password),
         rfid_card_id: customer.rfid_card_id,
         role: customer.role || 'customer',
         created_at: customer.created_at,
@@ -212,7 +209,7 @@ router.get('/customers-monitoring', (req, res) => {
 });
 
 // Admin updates password for any user
-router.put('/users/:id/update-password', (req, res) => {
+router.put('/users/:id/update-password', requireAdmin, (req, res) => {
   const { password } = req.body;
   const user = store.data.users.find((u) => u._id === req.params.id);
   if (!user) {
@@ -222,7 +219,7 @@ router.put('/users/:id/update-password', (req, res) => {
     return res.status(400).json({ success: false, message: 'Mật khẩu mới không được để trống' });
   }
 
-  user.password = password.trim();
+  user.password = hashPassword(password.trim());
   store.saveData();
   emitRealtime('users_status_updated');
 
@@ -230,7 +227,7 @@ router.put('/users/:id/update-password', (req, res) => {
 });
 
 // Admin deletes an account
-router.delete('/users/:id', (req, res) => {
+router.delete('/users/:id', requireAdmin, (req, res) => {
   const index = store.data.users.findIndex((u) => u._id === req.params.id);
   if (index === -1) {
     return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản' });
@@ -243,11 +240,11 @@ router.delete('/users/:id', (req, res) => {
   store.saveData();
   emitRealtime('users_status_updated');
 
-  res.json({ success: true, message: `Đã xóa tài khoản ${deleted[0].name} thành công`, data: deleted[0] });
+  res.json({ success: true, message: `Đã xóa tài khoản ${deleted[0].name} thành công`, data: sanitizeUser(deleted[0]) });
 });
 
 // Admin creates a new account directly
-router.post('/admin/create-account', (req, res) => {
+router.post('/admin/create-account', requireAdmin, (req, res) => {
   const result = createAccountRecord(req.body || {});
   if (result.status !== 201) {
     return res.status(result.status).json(result.body);
@@ -257,18 +254,21 @@ router.post('/admin/create-account', (req, res) => {
     message: result.user.rfid_card_id
       ? `Đã tạo tài khoản và liên kết thẻ ${result.user.rfid_card_id} thành công!`
       : 'Đã tạo tài khoản mới thành công',
-    user: result.user
+    user: sanitizeUser(result.user)
   });
 });
 
 // 4. CUSTOMER PROFILE & HISTORY (FOR CUSTOMER PORTAL)
-router.get('/profile/:id', (req, res) => {
+router.get('/profile/:id', requireAuth, (req, res) => {
   const user = store.data.users.find(
     (u) => u._id === req.params.id || u.phone_number === req.params.id
   );
 
   if (!user) {
     return res.status(404).json({ success: false, message: 'Không tìm thấy người dùng' });
+  }
+  if (req.auth.role !== 'admin' && req.auth.sub !== user._id) {
+    return res.status(403).json({ success: false, message: 'Không có quyền xem hồ sơ tài khoản khác' });
   }
 
   // Active virtual cart
@@ -302,11 +302,15 @@ router.get('/profile/:id', (req, res) => {
 });
 
 // 4b. CUSTOMER SUBMIT COMPLAINT / FEEDBACK
-router.post('/complaints', (req, res) => {
+router.post('/complaints', requireAuth, (req, res) => {
   const { user_id, order_code, title, content } = req.body || {};
-  const user = store.data.users.find((u) => u._id === user_id || u.phone_number === user_id);
+  const targetId = user_id || req.auth.sub;
+  const user = store.data.users.find((u) => u._id === targetId || u.phone_number === targetId);
   if (!user) {
     return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
+  }
+  if (req.auth.role !== 'admin' && req.auth.sub !== user._id) {
+    return res.status(403).json({ success: false, message: 'Không có quyền gửi khiếu nại thay tài khoản khác' });
   }
   if (!content || !String(content).trim()) {
     return res.status(400).json({ success: false, message: 'Vui lòng nhập nội dung khiếu nại' });
@@ -331,7 +335,7 @@ router.post('/complaints', (req, res) => {
 });
 
 // 4c. ADMIN RESOLVE COMPLAINT
-router.put('/complaints/:id/resolve', (req, res) => {
+router.put('/complaints/:id/resolve', requireAdmin, (req, res) => {
   const { admin_note, status } = req.body || {};
   const item = (store.data.complaints || []).find((c) => c._id === req.params.id);
   if (!item) {
@@ -345,16 +349,16 @@ router.put('/complaints/:id/resolve', (req, res) => {
   res.json({ success: true, message: 'Đã cập nhật trạng thái khiếu nại', data: item });
 });
 
-// 5. LIST ALL USERS (COMPACT)
-router.get('/users', (req, res) => {
+// 5. LIST ALL USERS (ADMIN)
+router.get('/users', requireAdmin, (req, res) => {
   res.json({
     success: true,
     data: store.data.users.map(sanitizeUser)
   });
 });
 
-// 6. CURRENT SHOPPER
-router.get('/current-shopper', (req, res) => {
+// 6. CURRENT SHOPPER (ADMIN)
+router.get('/current-shopper', requireAdmin, (req, res) => {
   const shopperId = store.data.activeGate.activeShopperId;
   const shopper = store.data.users.find((u) => u._id === shopperId) || null;
   res.json({

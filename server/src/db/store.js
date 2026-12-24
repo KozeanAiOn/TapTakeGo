@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import mongoose from 'mongoose';
+import { hashPassword, isPasswordHashed } from '../utils/security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -9,6 +10,7 @@ const DATA_DIR = path.join(__dirname, '../../data');
 const DATA_FILE = process.env.STORE_FILE
   ? path.resolve(process.env.STORE_FILE)
   : path.join(DATA_DIR, 'store.json');
+const BACKUP_FILE = `${DATA_FILE}.bak`;
 
 // Ensure data directory exists
 const TARGET_DATA_DIR = path.dirname(DATA_FILE);
@@ -142,8 +144,14 @@ const initialData = {
     bank_account: '090123456789',
     account_name: 'TAP TAKE GO STORE',
     sepay_token: 'tap_take_go_secret_demo',
+    demo_mode_enabled: false,
     store_name: 'Tap Take Go - Cửa hàng Số 1',
     address: 'Khu Công Nghệ Cao, TP. Thủ Đức, TP. Hồ Chí Minh'
+  },
+  aiState: {
+    customerLabels: {},
+    customerUserMap: {},
+    pendingCameraEntries: []
   },
   activeGate: {
     entryGateOpen: false,
@@ -153,45 +161,73 @@ const initialData = {
   }
 };
 
+function readJsonCandidate(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  const raw = fs.readFileSync(filePath, 'utf-8');
+  return JSON.parse(raw);
+}
+
 class Store {
   constructor() {
+    this._writeChain = Promise.resolve();
     this.data = this.loadData();
     this.isMongoConnected = false;
   }
 
   loadData() {
+    let parsed = null;
     try {
-      if (fs.existsSync(DATA_FILE)) {
-        const raw = fs.readFileSync(DATA_FILE, 'utf-8');
-        const parsed = JSON.parse(raw);
+      parsed = readJsonCandidate(DATA_FILE);
+    } catch (err) {
+      console.warn('⚠️ [Store] store.json corrupted, attempting recovery from .bak:', err.message);
+      try {
+        parsed = readJsonCandidate(BACKUP_FILE);
+        if (parsed) console.log('✅ [Store] Recovered store data from store.json.bak!');
+      } catch (bakErr) {
+        console.warn('⚠️ [Store] Backup recovery failed, using initial defaults:', bakErr.message);
+      }
+    }
 
-        // Ensure admin user exists
-        if (!parsed.users) parsed.users = [];
-        if (!parsed.complaints) parsed.complaints = [];
-        if (typeof parsed.invoiceSequence !== 'number' || !Number.isFinite(parsed.invoiceSequence)) {
-          parsed.invoiceSequence = 0;
-        }
-        const hasAdmin = parsed.users.some((u) => u.username === 'quanly1' || u.phone_number === 'quanly1');
-        if (!hasAdmin) {
-          parsed.users.unshift({
-            _id: 'usr_admin',
-            username: 'quanly1',
-            phone_number: 'quanly1',
-            password: 'quanly1',
-            rfid_card_id: 'RFID_ADMIN_01',
-            name: 'Quản Lý Cửa Hàng 1',
-            role: 'admin',
-            is_in_store: false,
-            created_at: new Date('2026-11-01T00:00:00Z').toISOString()
-          });
-        }
+    if (parsed && typeof parsed === 'object') {
+      if (!parsed.users) parsed.users = [];
+      if (!parsed.complaints) parsed.complaints = [];
+      if (!parsed.orders) parsed.orders = [];
+      if (!parsed.virtualCarts) parsed.virtualCarts = [];
+      if (typeof parsed.invoiceSequence !== 'number' || !Number.isFinite(parsed.invoiceSequence)) {
+        parsed.invoiceSequence = 0;
+      }
+      if (!parsed.settings || typeof parsed.settings !== 'object') {
+        parsed.settings = { ...initialData.settings };
+      }
+      if (parsed.settings.demo_mode_enabled === undefined) {
+        parsed.settings.demo_mode_enabled = false;
+      }
+      if (!parsed.aiState || typeof parsed.aiState !== 'object') {
+        parsed.aiState = { customerLabels: {}, customerUserMap: {}, pendingCameraEntries: [] };
+      }
 
-        // Ensure customers have passwords & roles
-        parsed.users.forEach((u) => {
-          if (!u.role) u.role = (u.username === 'quanly1' || u.phone_number === 'quanly1') ? 'admin' : 'customer';
-          if (!u.password) u.password = u.role === 'admin' ? 'quanly1' : '123';
-          if (u.is_in_store === undefined) u.is_in_store = false;
+      const hasAdmin = parsed.users.some((u) => u.username === 'quanly1' || u.phone_number === 'quanly1');
+      if (!hasAdmin) {
+        parsed.users.unshift({
+          _id: 'usr_admin',
+          username: 'quanly1',
+          phone_number: 'quanly1',
+          password: hashPassword('quanly1'),
+          rfid_card_id: 'RFID_ADMIN_01',
+          name: 'Quản Lý Cửa Hàng 1',
+          role: 'admin',
+          is_in_store: false,
+          created_at: new Date('2026-11-01T00:00:00Z').toISOString()
         });
+      }
+
+      // Migrate any legacy plain-text passwords to scrypt hashes on boot
+      parsed.users.forEach((u) => {
+        if (!u.role) u.role = (u.username === 'quanly1' || u.phone_number === 'quanly1') ? 'admin' : 'customer';
+        if (!u.password) u.password = hashPassword(u.role === 'admin' ? 'quanly1' : '123');
+        else if (!isPasswordHashed(u.password)) u.password = hashPassword(u.password);
+        if (u.is_in_store === undefined) u.is_in_store = false;
+      });
 
         // Ensure physicalShelves exists
         if (!parsed.physicalShelves || !Array.isArray(parsed.physicalShelves) || parsed.physicalShelves.length === 0) {
@@ -232,14 +268,31 @@ class Store {
           });
         }
 
-        this.saveData(parsed);
-        return parsed;
-      }
-    } catch (err) {
-      console.warn('Could not read existing store.json, using initial defaults:', err.message);
+      this.saveData(parsed);
+      return parsed;
     }
-    this.saveData(initialData);
-    return JSON.parse(JSON.stringify(initialData));
+
+    const seeded = JSON.parse(JSON.stringify(initialData));
+    seeded.users.forEach((u) => {
+      if (u.password && !isPasswordHashed(u.password)) {
+        u.password = hashPassword(u.password);
+      }
+    });
+    this.saveData(seeded);
+    return seeded;
+  }
+
+  _writeAtomicSync(payloadString) {
+    const tmpFile = `${DATA_FILE}.tmp.${process.pid}`;
+    if (fs.existsSync(DATA_FILE)) {
+      try {
+        fs.copyFileSync(DATA_FILE, BACKUP_FILE);
+      } catch {
+        // best-effort rolling backup
+      }
+    }
+    fs.writeFileSync(tmpFile, payloadString, 'utf-8');
+    fs.renameSync(tmpFile, DATA_FILE);
   }
 
   saveData(dataToSave = this.data) {
@@ -248,7 +301,7 @@ class Store {
         clearTimeout(this._saveTimer);
         this._saveTimer = null;
       }
-      fs.writeFileSync(DATA_FILE, JSON.stringify(dataToSave, null, 2), 'utf-8');
+      this._writeAtomicSync(JSON.stringify(dataToSave, null, 2));
     } catch (err) {
       console.error('Error saving store.json:', err.message);
     }
@@ -258,8 +311,16 @@ class Store {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      fs.promises
-        .writeFile(DATA_FILE, JSON.stringify(this.data, null, 2), 'utf-8')
+      const snapshot = JSON.stringify(this.data, null, 2);
+      const tmpFile = `${DATA_FILE}.tmp.${process.pid}`;
+      this._writeChain = this._writeChain
+        .then(async () => {
+          if (fs.existsSync(DATA_FILE)) {
+            await fs.promises.copyFile(DATA_FILE, BACKUP_FILE).catch(() => {});
+          }
+          await fs.promises.writeFile(tmpFile, snapshot, 'utf-8');
+          await fs.promises.rename(tmpFile, DATA_FILE);
+        })
         .catch((err) => console.error('Error saving store.json:', err.message));
     }, delayMs);
   }

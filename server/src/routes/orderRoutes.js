@@ -1,24 +1,31 @@
 import express from 'express';
 import store from '../db/store.js';
 import { emitRealtime } from '../services/cartService.js';
+import { requireAuth, requireAdmin } from '../utils/security.js';
 
 const router = express.Router();
 
-// Get list of orders
-router.get('/', (req, res) => {
+// Get list of orders (Admin only)
+router.get('/', requireAdmin, (req, res) => {
   res.json({ success: true, data: store.data.orders });
 });
 
-// Single order
-router.get('/:id', (req, res) => {
+// Single order (Admin only)
+router.get('/:id', requireAdmin, (req, res) => {
   const order = store.data.orders.find((o) => o._id === req.params.id || o.order_code === req.params.id);
   if (!order) return res.status(404).json({ success: false, message: 'Không tìm thấy hóa đơn' });
   res.json({ success: true, data: order });
 });
 
-// Clear all orders or orders for a specific customer
-router.delete('/', (req, res) => {
+// Clear all orders (Admin) or orders for a specific authenticated customer
+router.delete('/', requireAuth, (req, res) => {
   const userId = req.query.user_id || req.body?.user_id || null;
+  if (!userId && req.auth.role !== 'admin') {
+    return res.status(403).json({ success: false, message: 'Chỉ Quản lý mới có quyền xóa toàn bộ bảng đơn hàng' });
+  }
+  if (userId && req.auth.role !== 'admin' && req.auth.sub !== userId) {
+    return res.status(403).json({ success: false, message: 'Không có quyền xóa hóa đơn của khách hàng khác' });
+  }
   const beforeCount = (store.data.orders || []).length;
   if (userId) {
     store.data.orders = (store.data.orders || []).filter((o) => o.user_id !== userId);
@@ -39,7 +46,7 @@ router.delete('/', (req, res) => {
 });
 
 // Admin Refund / Cancel order
-router.post('/:id/refund', (req, res) => {
+router.post('/:id/refund', requireAdmin, (req, res) => {
   const order = store.data.orders.find((o) => o._id === req.params.id || o.order_code === req.params.id);
   if (!order) return res.status(404).json({ success: false, message: 'Không tìm thấy hóa đơn' });
 

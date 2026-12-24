@@ -5,6 +5,8 @@ import {
   isNativeApp,
   getServerUrl,
   setServerUrl,
+  getAuthToken,
+  setAuthToken,
   DEFAULT_REMOTE_SERVER,
   normalizeServerUrl
 } from './services/api';
@@ -39,6 +41,11 @@ export default function App() {
 
   const [currentUser, setCurrentUser] = useState(() => {
     try {
+      if (!getAuthToken()) {
+        sessionStorage.removeItem('ttg_user');
+        localStorage.removeItem('ttg_user');
+        return null;
+      }
       const saved = sessionStorage.getItem('ttg_user') || (isApkCustomerApp ? localStorage.getItem('ttg_user') : null);
       if (saved) {
         const parsed = JSON.parse(saved);
@@ -109,6 +116,7 @@ export default function App() {
         setAuthError('Ứng dụng này chỉ dành cho khách hàng.');
         return;
       }
+      if (res.token) setAuthToken(res.token);
       setAuthSuccess('Đăng nhập thành công!');
       setTimeout(() => {
         setCurrentUser(res.user);
@@ -125,6 +133,7 @@ export default function App() {
 
   const handleLogout = () => {
     setCurrentUser(null);
+    setAuthToken(null);
     sessionStorage.removeItem('ttg_user');
     localStorage.removeItem('ttg_user');
     setLoginId('');
@@ -443,7 +452,8 @@ export default function App() {
             setShowRegisterModal(false);
             setAuthTab('login');
           }}
-          onCreated={(user, msg) => {
+          onCreated={(user, msg, token) => {
+            if (token) setAuthToken(token);
             setAuthSuccess(msg || 'Tạo tài khoản và liên kết thẻ RFID thành công!');
             setCurrentUser(user);
             sessionStorage.setItem('ttg_user', JSON.stringify(user));

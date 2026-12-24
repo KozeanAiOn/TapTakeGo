@@ -20,6 +20,7 @@ const {
 } = await import('../src/services/cartService.js');
 const { resetCooldown } = await import('../src/services/gateService.js');
 const { buildVietQrEmvPayload } = await import('../src/services/qrService.js');
+const { hashPassword, isPasswordHashed, signAuthToken } = await import('../src/utils/security.js');
 
 // CRC-16/CCITT-FALSE verifier for EMVCo VietQR payload audit
 function crc16CcittFalse(str) {
@@ -46,11 +47,17 @@ function verifyEmvQrPayload(payload, expectedAmount, expectedOrderCode) {
 }
 
 let baseUrl = '';
+let adminAuthToken = '';
 
-async function api(method, route, body = null) {
+async function api(method, route, body = null, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (options.token !== false && !headers.Authorization) {
+    const tok = typeof options.token === 'string' ? options.token : adminAuthToken;
+    if (tok) headers.Authorization = `Bearer ${tok}`;
+  }
   const opts = {
     method,
-    headers: { 'Content-Type': 'application/json' }
+    headers
   };
   if (body !== null) {
     opts.body = JSON.stringify(body);
@@ -77,7 +84,7 @@ function seedDatasetBaseline() {
         _id: 'usr_admin',
         username: 'quanly1',
         phone_number: 'quanly1',
-        password: 'quanly1',
+        password: hashPassword('quanly1'),
         rfid_card_id: 'RFID_ADMIN_01',
         name: 'Quản Lý Cửa Hàng 1',
         role: 'admin',
@@ -88,7 +95,7 @@ function seedDatasetBaseline() {
         _id: 'usr_a',
         name: 'Khách Hàng A',
         phone_number: '0901000001',
-        password: '123',
+        password: hashPassword('123'),
         rfid_card_id: '4F BC 4B 41',
         role: 'customer',
         is_in_store: false,
@@ -98,7 +105,7 @@ function seedDatasetBaseline() {
         _id: 'usr_b',
         name: 'Khách Hàng B',
         phone_number: '0901000002',
-        password: '123',
+        password: hashPassword('123'),
         rfid_card_id: 'AA BB CC DD',
         role: 'customer',
         is_in_store: false,
@@ -179,7 +186,8 @@ function seedDatasetBaseline() {
       account_name: 'TAP TAKE GO STORE_THANG',
       sepay_token: 'tap_take_go_secret_demo',
       store_name: 'Tap Take Go - Cửa hàng Số 1',
-      address: 'Đà Nẵng'
+      address: 'Đà Nẵng',
+      demo_mode_enabled: false
     },
     activeGate: {
       entryGateOpen: false,
@@ -188,6 +196,7 @@ function seedDatasetBaseline() {
       lastEntryTime: null
     }
   };
+  adminAuthToken = signAuthToken(store.data.users[0]);
   store.saveData();
 }
 
@@ -638,6 +647,79 @@ await runCase('IT-22', 'Static QR when no order & clear payment/gate history tab
   assert.equal(store.data.gateEvents.length, 0);
 
   return 'Static QR 01=11 verified; user-scoped & full order/event clears verified';
+});
+
+await runCase('IT-23', 'Security hardening: RBAC, scrypt hashing, secret masking, strict SePay webhook, demo guard, atomic .bak', async () => {
+  // 1) Password hashing & zero plaintext exposure on login / monitoring
+  const loginAdmin = await api('POST', '/api/auth/login', { phone_number: 'quanly1', password: 'quanly1' }, { token: false });
+  assert.equal(loginAdmin.status, 200);
+  assert.ok(loginAdmin.data.token, 'Admin login must return JWT/HMAC token');
+  assert.equal(loginAdmin.data.user.password, undefined, 'Password must never be exposed');
+  assert.ok(isPasswordHashed(store.data.users[0].password), 'Stored password must be scrypt hashed');
+
+  const adminMonitoring = await api('GET', '/api/auth/customers-monitoring', null, { token: loginAdmin.data.token });
+  assert.equal(adminMonitoring.status, 200);
+  assert.equal(adminMonitoring.data.all_accounts[0].password, undefined);
+  assert.equal(adminMonitoring.data.all_accounts[0].has_password, true);
+
+  const loginCustA = await api('POST', '/api/auth/login', { phone_number: '0901000001', password: '123' }, { token: false });
+  assert.equal(loginCustA.status, 200);
+  assert.ok(loginCustA.data.token, 'Customer login must return token');
+  const custAToken = loginCustA.data.token;
+
+  // 2) Unauthenticated / wrong-role RBAC enforcement
+  const unauthMonitoring = await api('GET', '/api/auth/customers-monitoring', null, { token: false });
+  assert.equal(unauthMonitoring.status, 401);
+
+  const custMonitoring = await api('GET', '/api/auth/customers-monitoring', null, { token: custAToken });
+  assert.equal(custMonitoring.status, 403);
+
+  const custOtherProfile = await api('GET', '/api/auth/profile/usr_b', null, { token: custAToken });
+  assert.equal(custOtherProfile.status, 403);
+
+  const custOwnProfile = await api('GET', '/api/auth/profile/usr_a', null, { token: custAToken });
+  assert.equal(custOwnProfile.status, 200);
+
+  // 3) Settings sepay_token masked publicly, visible to admin
+  const publicSettings = await api('GET', '/api/settings', null, { token: false });
+  assert.equal(publicSettings.status, 200);
+  assert.equal(publicSettings.data.data.sepay_token, undefined, 'Public settings must not expose sepay_token');
+
+  const adminSettings = await api('GET', '/api/settings', null, { token: loginAdmin.data.token });
+  assert.equal(adminSettings.status, 200);
+  assert.equal(adminSettings.data.data.sepay_token, 'tap_take_go_secret_demo');
+
+  // 4) Strict SePay Webhook auth check when real secret token configured
+  store.data.settings.sepay_token = 'live_sepay_prod_secret_999';
+  store.saveData();
+
+  const noHeaderHook = await api('POST', '/api/webhook/payment', { transferAmount: 15000, content: 'TTG_NONE' }, { token: false });
+  assert.equal(noHeaderHook.status, 401);
+
+  const badHeaderHook = await api('POST', '/api/webhook/payment', { transferAmount: 15000, content: 'TTG_NONE' }, { token: false, headers: { Authorization: 'Apikey wrong_key' } });
+  assert.equal(badHeaderHook.status, 401);
+
+  const okHeaderHook = await api('POST', '/api/webhook/payment', { transferAmount: 15000, content: 'TTG_NONE' }, { token: false, headers: { Authorization: 'Apikey live_sepay_prod_secret_999' } });
+  assert.equal(okHeaderHook.status, 200);
+
+  // 5) Demo simulator blocked for customer/unauth when demo_mode_enabled=false and NO_AUTO_START!='1'
+  const prevNoAutoStart = process.env.NO_AUTO_START;
+  try {
+    process.env.NO_AUTO_START = '0';
+    const simDenied = await api('POST', '/api/simulator/simulate-payment', { user_id: 'usr_a' }, { token: custAToken });
+    assert.equal(simDenied.status, 403);
+
+    const simAdminAllowed = await api('POST', '/api/simulator/simulate-payment', { user_id: 'usr_a' }, { token: loginAdmin.data.token });
+    assert.notEqual(simAdminAllowed.status, 403);
+  } finally {
+    process.env.NO_AUTO_START = prevNoAutoStart;
+  }
+
+  // 6) Atomic backup file (.bak) verified on disk
+  store.saveData();
+  assert.ok(fs.existsSync(`${tmpStoreFile}.bak`), 'Atomic store save must maintain .bak recovery file');
+
+  return 'RBAC 401/403, scrypt, masked secret, strict webhook 401, demo guard & .bak verified';
 });
 
 // Summary & clean shutdown

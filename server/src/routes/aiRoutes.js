@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
 import store from '../db/store.js';
+import { requireAdmin } from '../utils/security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,9 +13,20 @@ const __dirname = path.dirname(__filename);
 const router = express.Router();
 
 let aiProcess = null;
-let customerLabels = {};
-let customerUserMap = {}; // Maps AI customer_id (e.g. 'C001') -> Store User._id
-let pendingCameraEntries = []; // Queue of RFID-entered customers waiting to appear on Camera AI
+// Persist AI customer bindings in store.data.aiState so pm2 restarts preserve active tracking
+if (!store.data.aiState || typeof store.data.aiState !== 'object') {
+  store.data.aiState = { customerLabels: {}, customerUserMap: {}, pendingCameraEntries: [] };
+}
+let customerLabels = store.data.aiState.customerLabels || (store.data.aiState.customerLabels = {});
+let customerUserMap = store.data.aiState.customerUserMap || (store.data.aiState.customerUserMap = {});
+let pendingCameraEntries = store.data.aiState.pendingCameraEntries || (store.data.aiState.pendingCameraEntries = []);
+
+function persistAiState() {
+  store.data.aiState.customerLabels = customerLabels;
+  store.data.aiState.customerUserMap = customerUserMap;
+  store.data.aiState.pendingCameraEntries = pendingCameraEntries;
+  store.saveDataDebounced(300);
+}
 let aiConfig = {
   host: process.env.AI_SERVICE_HOST || '127.0.0.1',
   port: Number(process.env.AI_SERVICE_PORT) || 5001,
@@ -209,11 +221,13 @@ export async function syncCustomerEntryToCamera(user) {
   for (const [cid, uid] of Object.entries(customerUserMap)) {
     if (uid === user._id) {
       customerLabels[cid] = user.name;
+      persistAiState();
       forwardControl({ customer_id: cid, customer_name: user.name }).catch(() => {});
       return;
     }
   }
 
+  persistAiState();
   // Try immediate push to Python Camera AI
   forwardControl({
     bind_customer_entry: { user_id: user._id, name: user.name }
@@ -234,6 +248,7 @@ export async function syncCustomerExitToCamera(user) {
       delete customerLabels[cid];
     }
   }
+  persistAiState();
   forwardControl({
     unbind_customer_exit: { user_id: user._id, name: user.name, customer_ids: removedCids }
   }).catch(() => {});
@@ -280,6 +295,7 @@ async function autoSyncLabelsWithStats(liveStats) {
       pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== target._id);
       person.display_name = target.name;
       liveStats.customer_labels = { ...(liveStats.customer_labels || {}), [cid]: target.name };
+      persistAiState();
       forwardControl({ customer_id: cid, customer_name: target.name }).catch(() => {});
     } else if (customerLabels[cid] && !person.display_name) {
       person.display_name = customerLabels[cid];
@@ -346,7 +362,7 @@ router.post('/remote-host', async (req, res) => {
 });
 
 // 2. START CAMERA AI
-router.post('/start', async (req, res) => {
+router.post('/start', requireAdmin, async (req, res) => {
   const { source, mode, conf, dual_cam, person_source } = req.body || {};
   if (source !== undefined) aiConfig.source = source;
   if (mode !== undefined) aiConfig.mode = mode;
@@ -454,7 +470,7 @@ router.post('/start', async (req, res) => {
 });
 
 // 3. STOP CAMERA AI
-router.post('/stop', (req, res) => {
+router.post('/stop', requireAdmin, (req, res) => {
   if (aiProcess) {
     try {
       aiProcess.kill('SIGINT');
@@ -508,8 +524,8 @@ function forwardControl(payloadObj) {
   });
 }
 
-// 4. CONTROL SETTINGS DYNAMICALLY
-router.post('/control', async (req, res) => {
+// 4. CONTROL SETTINGS DYNAMICALLY (Admin)
+router.post('/control', requireAdmin, async (req, res) => {
   const { source, mode, conf, mirror, dual_cam, person_source } = req.body || {};
   if (source !== undefined) aiConfig.source = source;
   if (mode !== undefined) aiConfig.mode = mode;
@@ -535,7 +551,7 @@ router.post('/control', async (req, res) => {
 });
 
 // 4b. LABEL DETECTED CUSTOMER (e.g. assign C001 -> "Thắng" and optional user_id)
-router.post('/label-customer', async (req, res) => {
+router.post('/label-customer', requireAdmin, async (req, res) => {
   const { customer_id, customer_name, user_id } = req.body || {};
   const cid = String(customer_id || '').trim();
   const cname = String(customer_name || '').trim();
@@ -558,6 +574,7 @@ router.post('/label-customer', async (req, res) => {
   }
 
   try {
+    persistAiState();
     await forwardControl({ customer_id: cid, customer_name: cname });
   } catch {
     // AI process may not be running yet; label is cached and re-applied on start
@@ -567,10 +584,11 @@ router.post('/label-customer', async (req, res) => {
 });
 
 // 4c. RESET CUSTOMER IDS & INTERACTION HISTORY (clears stale IDs like C002/C003)
-router.post('/reset-customers', async (req, res) => {
+router.post('/reset-customers', requireAdmin, async (req, res) => {
   Object.keys(customerLabels).forEach((k) => delete customerLabels[k]);
   Object.keys(customerUserMap).forEach((k) => delete customerUserMap[k]);
   pendingCameraEntries = [];
+  persistAiState();
   try {
     await forwardControl({ reset_customers: true });
     res.json({ success: true, customer_labels: {}, message: 'Đã làm mới toàn bộ ID khách hàng và lịch sử chạm món.' });

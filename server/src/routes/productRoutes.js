@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import store from '../db/store.js';
+import { requireAdmin } from '../utils/security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,7 +15,7 @@ if (!fs.existsSync(UPLOADS_DIR)) {
 const router = express.Router();
 
 // Upload product image (base64 dataUrl -> saved under /api/uploads)
-router.post('/upload-image', (req, res) => {
+router.post('/upload-image', requireAdmin, (req, res) => {
   try {
     const { dataUrl } = req.body || {};
     if (!dataUrl || typeof dataUrl !== 'string') {
@@ -52,7 +53,7 @@ router.get('/', (req, res) => {
 });
 
 // Restore default sample products
-router.post('/restore-defaults', (req, res) => {
+router.post('/restore-defaults', requireAdmin, (req, res) => {
   const defaultProducts = [
     {
       _id: 'prod_001',
@@ -124,7 +125,7 @@ router.get('/:id', (req, res) => {
 });
 
 // Create product
-router.post('/', (req, res) => {
+router.post('/', requireAdmin, (req, res) => {
   const { name, sku, barcode, image, weight_per_unit, price, stock, category } = req.body;
   if (!name || !price || !weight_per_unit) {
     return res.status(400).json({ success: false, message: 'Thiếu thông tin bắt buộc (Tên, Giá, Cân nặng)' });
@@ -149,7 +150,7 @@ router.post('/', (req, res) => {
 });
 
 // Update product
-router.put('/:id', (req, res) => {
+router.put('/:id', requireAdmin, (req, res) => {
   const index = store.data.products.findIndex((p) => p._id === req.params.id);
   if (index === -1) return res.status(404).json({ success: false, message: 'Không tìm thấy sản phẩm' });
 
@@ -182,7 +183,7 @@ router.put('/:id', (req, res) => {
 });
 
 // Delete product
-router.delete('/:id', (req, res) => {
+router.delete('/:id', requireAdmin, (req, res) => {
   const index = store.data.products.findIndex((p) => p._id === req.params.id);
   if (index === -1) return res.status(404).json({ success: false, message: 'Không tìm thấy sản phẩm' });
 

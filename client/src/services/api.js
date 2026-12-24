@@ -2,6 +2,29 @@ import { io } from 'socket.io-client';
 
 export const DEFAULT_REMOTE_SERVER = 'https://taptakego.tail9f43b5.ts.net';
 const SERVER_STORAGE_KEY = 'ttg_server_url';
+const TOKEN_STORAGE_KEY = 'ttg_token';
+
+export function getAuthToken() {
+  if (typeof window === 'undefined') return '';
+  return (
+    sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
+    localStorage.getItem(TOKEN_STORAGE_KEY) ||
+    ''
+  );
+}
+
+export function setAuthToken(token) {
+  if (typeof window === 'undefined') return;
+  if (token) {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    if (isNativeApp()) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    }
+  } else {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
 
 export function isNativeApp() {
   if (typeof window === 'undefined') return false;
@@ -62,8 +85,10 @@ export const socket = io(SOCKET_URL, {
 
 export async function apiFetch(endpoint, options = {}) {
   const url = resolveApiUrl(endpoint);
+  const token = getAuthToken();
   const headers = {
     'Content-Type': 'application/json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {})
   };
 

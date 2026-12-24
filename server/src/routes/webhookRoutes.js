@@ -1,22 +1,34 @@
+import crypto from 'crypto';
 import express from 'express';
 import store from '../db/store.js';
 import { processPaymentWebhook } from '../services/cartService.js';
 
 const router = express.Router();
 
+function tokensMatch(a, b) {
+  const ha = crypto.createHash('sha256').update(String(a || '')).digest();
+  const hb = crypto.createHash('sha256').update(String(b || '')).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
 /**
  * SePay Banking Webhook Handler
- * Documentation: https://docs.sepay.vn/tich-hop-webhooks.html
+ * Strictly validates Authorization header whenever a non-demo sepay_token is configured.
  */
 router.post('/payment', async (req, res) => {
   try {
-    const authHeader = req.headers['authorization'];
-    const configuredToken = store.data.settings.sepay_token;
+    const authHeader = String(req.headers['authorization'] || '').trim();
+    const configuredToken = String(store.data.settings?.sepay_token || '').trim();
+    const requiresStrictToken =
+      Boolean(configuredToken) && configuredToken !== 'tap_take_go_secret_demo';
 
-    // Optional token validation if configured
-    if (configuredToken && authHeader) {
-      const token = authHeader.replace(/^Apikey\s+/i, '').trim();
-      if (token !== configuredToken && configuredToken !== 'tap_take_go_secret_demo') {
+    if (requiresStrictToken || process.env.STRICT_WEBHOOK_AUTH === 'true') {
+      if (!authHeader) {
+        console.warn('⚠️ [Webhook] Missing Authorization header');
+        return res.status(401).json({ success: false, message: 'Missing Authorization token' });
+      }
+      const token = authHeader.replace(/^(Apikey|Bearer)\s+/i, '').trim();
+      if (!tokensMatch(token, configuredToken)) {
         console.warn('⚠️ [Webhook] Unauthorized webhook call received');
         return res.status(401).json({ success: false, message: 'Invalid API Token' });
       }

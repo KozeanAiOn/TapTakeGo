@@ -13,6 +13,22 @@ import {
 
 const router = express.Router();
 
+// Guard all simulator/demo actions: require Admin OR demo_mode_enabled setting OR test env
+router.use((req, res, next) => {
+  const isAdmin = req.auth?.role === 'admin';
+  const demoEnabled =
+    Boolean(store.data.settings?.demo_mode_enabled) ||
+    process.env.ENABLE_DEMO_MODE === 'true' ||
+    process.env.NO_AUTO_START === '1';
+  if (isAdmin || demoEnabled) {
+    return next();
+  }
+  return res.status(403).json({
+    success: false,
+    message: 'Chức năng mô phỏng đã tắt ở chế độ vận hành thật (chỉ Quản lý mới được phép sử dụng).'
+  });
+});
+
 // Simulate customer tapping RFID card at entry
 router.post('/rfid-tap', async (req, res) => {
   const cardId = req.body.rfid_card_id || 'RFID_DEMO_01';
