@@ -16,6 +16,8 @@ import CameraKiosk from './components/CameraKiosk';
 import AdminPortal from './components/AdminPortal';
 import BrandLogo from './components/BrandLogo';
 import RfidRegisterModal from './components/RfidRegisterModal';
+import MobileAuthScreen from './components/mobile/MobileAuthScreen';
+import MobileCustomerApp from './components/mobile/MobileCustomerApp';
 import {
   Smartphone,
   Tv,
@@ -84,6 +86,24 @@ export default function App() {
   });
 
   const [isConnected, setIsConnected] = useState(socket.connected);
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (evt) => setIsMobileViewport(evt.matches);
+    setIsMobileViewport(mq.matches);
+    if (mq.addEventListener) {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  const useMobileCustomerUi = isApkCustomerApp || isMobileViewport;
 
   // Auth form states
   const [authTab, setAuthTab] = useState('login');
@@ -150,6 +170,16 @@ export default function App() {
     } finally {
       setAuthLoading(false);
     }
+  };
+
+  const handleMobileAuthenticated = (user, token) => {
+    if (token) setAuthToken(token);
+    setAuthError('');
+    setAuthSuccess('');
+    setCurrentUser(user);
+    sessionStorage.setItem('ttg_user', JSON.stringify(user));
+    if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(user));
+    setCurrentView(user.role === 'admin' ? 'admin' : 'customer');
   };
 
   const handleLogout = () => {
@@ -296,9 +326,20 @@ export default function App() {
   }
 
   // ==========================================
-  // 1. LANDING AUTH SCREEN (APPLE / GOOGLE MINIMALISM)
+  // 1. LANDING AUTH SCREEN (MOBILE-FIRST OR DESKTOP)
   // ==========================================
   if (!currentUser) {
+    if (useMobileCustomerUi) {
+      return (
+        <MobileAuthScreen
+          isApkApp={isApkCustomerApp}
+          isConnected={isConnected}
+          initialError={authError}
+          onAuthenticated={handleMobileAuthenticated}
+        />
+      );
+    }
+
     return (
       <div className="min-h-screen bg-[#F5F5F7] flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
         {/* Subtle refined ambient spotlight */}
@@ -501,6 +542,17 @@ export default function App() {
   // 2. LOGGED-IN SPACE (CUSTOMER OR ADMIN)
   // ==========================================
   const isAdmin = currentUser.role === 'admin';
+
+  if (!isAdmin && useMobileCustomerUi) {
+    return (
+      <MobileCustomerApp
+        user={currentUser}
+        isApkApp={isApkCustomerApp}
+        isConnected={isConnected}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F5F5F7] flex flex-col text-[#1D1D1F]">
