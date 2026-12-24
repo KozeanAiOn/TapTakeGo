@@ -72,9 +72,13 @@ if (!fs.existsSync(uploadsDir)) {
 }
 app.use('/api/uploads', express.static(uploadsDir));
 
-// Request logging (redact any ?token= query param)
+// Request logging (redact any ?token= query param; skip noisy polling routes)
 app.use((req, res, next) => {
-  if (!req.url.startsWith('/api/cart') && !req.url.startsWith('/api/auth/current')) {
+  if (
+    !req.url.startsWith('/api/cart') &&
+    !req.url.startsWith('/api/auth/current') &&
+    !req.url.startsWith('/api/ai/status')
+  ) {
     const safeUrl = req.url.replace(/([?&]token=)[^&]+/gi, '$1***');
     console.log(`[HTTP ${req.method}] ${safeUrl}`);
   }

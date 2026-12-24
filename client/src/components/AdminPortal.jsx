@@ -138,6 +138,10 @@ export default function AdminPortal() {
     source: 1,
     dual_cam: true,
     person_source: 0,
+    shelf_mirror: false,
+    shelf_flip_v: false,
+    person_mirror: true,
+    person_flip_v: false,
     model_mode: 'both',
     customer_detected: false,
     customer_count: 0,
@@ -294,6 +298,7 @@ export default function AdminPortal() {
 
   useEffect(() => {
     if (activeTab === 'camera_ai') {
+      setStreamKey(Date.now());
       fetchAiStatus();
       const interval = setInterval(fetchAiStatus, 2000);
       return () => clearInterval(interval);
@@ -572,6 +577,10 @@ export default function AdminPortal() {
           source: res.stats?.source ?? 1,
           dual_cam: res.stats?.dual_cam ?? Boolean(res.config?.dual_cam),
           person_source: res.stats?.person_source ?? res.config?.person_source ?? 0,
+          shelf_mirror: Boolean(res.stats?.shelf_mirror ?? res.config?.shelf_mirror ?? false),
+          shelf_flip_v: Boolean(res.stats?.shelf_flip_v ?? res.config?.shelf_flip_v ?? false),
+          person_mirror: Boolean(res.stats?.person_mirror ?? res.config?.person_mirror ?? true),
+          person_flip_v: Boolean(res.stats?.person_flip_v ?? res.config?.person_flip_v ?? false),
           model_mode: res.stats?.model_mode || 'both',
           customer_detected: Boolean(res.stats?.customer_detected),
           customer_count: res.stats?.customer_count || 0,
@@ -615,10 +624,32 @@ export default function AdminPortal() {
         method: 'POST',
         body: JSON.stringify(aiConfigForm)
       });
+      setStreamKey(Date.now());
       setStatusMsg('Đã cập nhật cấu hình Camera AI');
       setTimeout(fetchAiStatus, 500);
     } catch (e) {
       setStatusMsg('Lỗi cập nhật: ' + e.message);
+    }
+  };
+
+  const toggleCameraFlip = async (field) => {
+    const nextVal = !Boolean(aiState[field]);
+    setAiState((prev) => ({ ...prev, [field]: nextVal }));
+    try {
+      await apiFetch('/ai/control', {
+        method: 'POST',
+        body: JSON.stringify({ [field]: nextVal })
+      });
+      const labels = {
+        shelf_mirror: 'Lật ngang Cam Kệ',
+        shelf_flip_v: 'Lật dọc Cam Kệ',
+        person_mirror: 'Lật ngang Cam Khách',
+        person_flip_v: 'Lật dọc Cam Khách'
+      };
+      showNotice(`${labels[field] || 'Flip camera'}: ${nextVal ? 'BẬT' : 'TẮT'}`);
+      setTimeout(fetchAiStatus, 300);
+    } catch (e) {
+      setStatusMsg('Lỗi lật camera: ' + e.message);
     }
   };
 
@@ -2089,6 +2120,7 @@ export default function AdminPortal() {
           toggleAi={toggleAi}
           fetchAiStatus={fetchAiStatus}
           applyAiConfig={applyAiConfig}
+          toggleCameraFlip={toggleCameraFlip}
           resetAiCustomers={resetAiCustomers}
           editingAiCustomerId={editingAiCustomerId}
           setEditingAiCustomerId={setEditingAiCustomerId}

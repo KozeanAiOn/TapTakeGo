@@ -23,7 +23,9 @@ import {
   EyeOff,
   PanelBottomClose,
   PanelBottomOpen,
-  Shield
+  Shield,
+  FlipHorizontal2,
+  FlipVertical2
 } from 'lucide-react';
 
 function readStoredAdminUser() {
@@ -76,6 +78,10 @@ export default function CameraKiosk() {
     source: 1,
     dual_cam: true,
     person_source: 0,
+    shelf_mirror: false,
+    shelf_flip_v: false,
+    person_mirror: true,
+    person_flip_v: false,
     customer_detected: false,
     customer_count: 0,
     customers_present: [],
@@ -119,6 +125,10 @@ export default function CameraKiosk() {
           source: nextSource,
           dual_cam: nextDual,
           person_source: nextPersonSource,
+          shelf_mirror: Boolean(res.stats?.shelf_mirror ?? res.config?.shelf_mirror ?? false),
+          shelf_flip_v: Boolean(res.stats?.shelf_flip_v ?? res.config?.shelf_flip_v ?? false),
+          person_mirror: Boolean(res.stats?.person_mirror ?? res.config?.person_mirror ?? true),
+          person_flip_v: Boolean(res.stats?.person_flip_v ?? res.config?.person_flip_v ?? false),
           customer_detected: Boolean(res.stats?.customer_detected),
           customer_count: res.stats?.customer_count || 0,
           customers_present: res.stats?.customers_present || [],
@@ -261,6 +271,21 @@ export default function CameraKiosk() {
     setPersonFrameLoaded(false);
     setStreamKey(Date.now());
     fetchAiStatus();
+  };
+
+  const handleToggleFlip = async (field) => {
+    const nextVal = !Boolean(aiState[field]);
+    setAiState((prev) => ({ ...prev, [field]: nextVal }));
+    try {
+      await apiFetch('/ai/control', {
+        method: 'POST',
+        body: JSON.stringify({ [field]: nextVal })
+      });
+      setTimeout(fetchAiStatus, 250);
+    } catch (err) {
+      setStatusNotice(`Lỗi lật camera: ${err.message}`);
+      setTimeout(() => setStatusNotice(''), 3000);
+    }
   };
 
   const handleToggleFullscreen = async () => {
@@ -520,8 +545,32 @@ export default function CameraKiosk() {
                   <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
                   <span className="truncate">Camera Kệ Hàng (Sản phẩm &amp; Tay chạm)</span>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400 shrink-0">
-                  <span>{aiState.fps} FPS</span>
+                <div className="flex items-center gap-1.5 text-[11px] font-mono text-zinc-400 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFlip('shelf_mirror')}
+                    className={`p-1 rounded-lg border transition ${
+                      aiState.shelf_mirror
+                        ? 'bg-[#0A84FF]/20 text-sky-300 border-[#0A84FF]/50'
+                        : 'bg-white/[0.05] hover:bg-white/[0.12] text-zinc-300 border-white/10'
+                    }`}
+                    title="Lật ngang Cam Kệ"
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFlip('shelf_flip_v')}
+                    className={`p-1 rounded-lg border transition ${
+                      aiState.shelf_flip_v
+                        ? 'bg-[#0A84FF]/20 text-sky-300 border-[#0A84FF]/50'
+                        : 'bg-white/[0.05] hover:bg-white/[0.12] text-zinc-300 border-white/10'
+                    }`}
+                    title="Lật dọc Cam Kệ"
+                  >
+                    <FlipVertical2 className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="ml-1">{aiState.fps} FPS</span>
                   <span className="hidden sm:inline">
                     {aiState.resolution?.[0]}×{aiState.resolution?.[1]}
                   </span>
@@ -593,8 +642,32 @@ export default function CameraKiosk() {
                   <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
                   <span className="truncate">Camera Khách Hàng (Định danh &amp; Theo dõi)</span>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] font-mono text-amber-300/90 shrink-0">
-                  <span>{aiState.person_fps || 0} FPS</span>
+                <div className="flex items-center gap-1.5 text-[11px] font-mono text-amber-300/90 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFlip('person_mirror')}
+                    className={`p-1 rounded-lg border transition ${
+                      aiState.person_mirror
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                        : 'bg-white/[0.05] hover:bg-white/[0.12] text-zinc-300 border-white/10'
+                    }`}
+                    title="Lật ngang Cam Khách"
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFlip('person_flip_v')}
+                    className={`p-1 rounded-lg border transition ${
+                      aiState.person_flip_v
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                        : 'bg-white/[0.05] hover:bg-white/[0.12] text-zinc-300 border-white/10'
+                    }`}
+                    title="Lật dọc Cam Khách"
+                  >
+                    <FlipVertical2 className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="ml-1">{aiState.person_fps || 0} FPS</span>
                   <span className="hidden sm:inline">
                     {aiState.person_resolution?.[0] || 640}×{aiState.person_resolution?.[1] || 480}
                   </span>

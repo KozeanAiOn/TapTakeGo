@@ -1,6 +1,15 @@
-import React from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { buildAuthenticatedUrl } from '../../services/api';
-import { Camera, RefreshCw, Video, Users, Package, ExternalLink } from 'lucide-react';
+import {
+  Camera,
+  RefreshCw,
+  Video,
+  Users,
+  Package,
+  ExternalLink,
+  FlipHorizontal2,
+  FlipVertical2
+} from 'lucide-react';
 
 export default function AdminAiCameraTab({
   aiState,
@@ -12,6 +21,7 @@ export default function AdminAiCameraTab({
   toggleAi,
   fetchAiStatus,
   applyAiConfig,
+  toggleCameraFlip,
   resetAiCustomers,
   editingAiCustomerId,
   setEditingAiCustomerId,
@@ -20,6 +30,49 @@ export default function AdminAiCameraTab({
   saveAiCustomerLabel,
   customers
 }) {
+  const [shelfLoaded, setShelfLoaded] = useState(false);
+  const [personLoaded, setPersonLoaded] = useState(false);
+  const [shelfErr, setShelfErr] = useState(false);
+  const [personErr, setPersonErr] = useState(false);
+  const prevSigRef = useRef('');
+
+  // Auto-refresh stream URL when AI transitions online, starts producing frames, or changes source
+  useEffect(() => {
+    const sig = `${Boolean(aiState.running)}|${aiState.fps > 0}|${aiState.person_fps > 0}|${Boolean(aiState.dual_cam)}|${aiState.source}|${aiState.person_source}`;
+    if (prevSigRef.current && prevSigRef.current !== sig && aiState.running) {
+      setShelfLoaded(false);
+      setPersonLoaded(false);
+      setShelfErr(false);
+      setPersonErr(false);
+      setStreamKey(Date.now());
+    }
+    prevSigRef.current = sig;
+  }, [aiState.running, aiState.fps, aiState.person_fps, aiState.dual_cam, aiState.source, aiState.person_source, setStreamKey]);
+
+  // Watchdog: recover automatically if MJPEG stream freezes/stalls without firing onError
+  useEffect(() => {
+    if (!aiState.running) return undefined;
+    const needShelf = aiState.fps > 0 && (!shelfLoaded || shelfErr);
+    const needPerson = Boolean(aiState.dual_cam) && aiState.person_fps > 0 && (!personLoaded || personErr);
+    if (!needShelf && !needPerson) return undefined;
+
+    const timer = setTimeout(() => {
+      setShelfErr(false);
+      setPersonErr(false);
+      setStreamKey(Date.now());
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [aiState.running, aiState.fps, aiState.person_fps, aiState.dual_cam, shelfLoaded, personLoaded, shelfErr, personErr, streamKey, setStreamKey]);
+
+  const handleManualReload = () => {
+    setShelfLoaded(false);
+    setPersonLoaded(false);
+    setShelfErr(false);
+    setPersonErr(false);
+    setStreamKey(Date.now());
+    fetchAiStatus();
+  };
+
   const shelfBase = buildAuthenticatedUrl(aiState.streamUrl || '/api/ai/video_feed');
   const personBase = buildAuthenticatedUrl(aiState.personStreamUrl || '/api/ai/video_feed_person');
   const shelfFeedSrc = `${shelfBase}${shelfBase.includes('?') ? '&' : '?'}t=${streamKey}`;
@@ -168,43 +221,81 @@ export default function AdminAiCameraTab({
         <div className="lg:col-span-8 space-y-6">
           {/* Window 1: Shelf / Product Camera */}
           <div className="bg-slate-950 rounded-3xl p-4 border border-slate-800 shadow-xl flex flex-col justify-between">
-            <div className="flex items-center justify-between px-1 pb-2 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2 text-xs text-slate-300">
               <span className="font-bold flex items-center gap-2">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
                 Cửa Sổ 1: Camera Kệ Hàng (Nhận Diện Vật Phẩm &amp; Tay Chạm)
               </span>
-              <span className="font-mono text-[11px] text-slate-400">SRC {aiState.source}</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => toggleCameraFlip && toggleCameraFlip('shelf_mirror')}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 border ${
+                    aiState.shelf_mirror
+                      ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                  }`}
+                  title="Lật gương trái - phải Camera Kệ Hàng"
+                >
+                  <FlipHorizontal2 className="w-3.5 h-3.5" /> Lật ngang
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleCameraFlip && toggleCameraFlip('shelf_flip_v')}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 border ${
+                    aiState.shelf_flip_v
+                      ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                  }`}
+                  title="Lật ngược trên - dưới Camera Kệ Hàng"
+                >
+                  <FlipVertical2 className="w-3.5 h-3.5" /> Lật dọc
+                </button>
+                <span className="font-mono text-[11px] text-slate-400 ml-1">SRC {aiState.source}</span>
+              </div>
             </div>
             <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
-              {aiState.running ? (
-                <img
-                  key={streamKey}
-                  src={shelfFeedSrc}
-                  alt="AI Video Feed"
-                  className="w-full h-full object-contain"
-                  onError={(e) => {
-                    if (!e.target.src.includes('127.0.0.1')) {
-                      e.target.src = 'http://127.0.0.1:5001/video_feed';
-                    }
-                  }}
-                />
+              {aiState.running && !shelfErr ? (
+                <>
+                  <img
+                    key={`admin-shelf-${streamKey}`}
+                    src={shelfFeedSrc}
+                    alt="AI Video Feed"
+                    className="w-full h-full object-contain block"
+                    onLoad={() => setShelfLoaded(true)}
+                    onError={() => {
+                      setShelfLoaded(false);
+                      setShelfErr(true);
+                    }}
+                  />
+                  {!shelfLoaded && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 text-slate-300 text-xs gap-2 pointer-events-none">
+                      <RefreshCw className="w-5 h-5 animate-spin text-sky-400" />
+                      <span>Đang kết nối luồng Camera Kệ Hàng...</span>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div className="text-center p-8 text-slate-500">
                   <Video className="w-12 h-12 mx-auto mb-3 opacity-30" />
-                  <p className="text-sm font-bold text-slate-400">Camera AI Giám Sát Đang Tạm Dừng</p>
+                  <p className="text-sm font-bold text-slate-400">
+                    {aiState.running ? 'Đang thử kết nối lại Camera Kệ Hàng...' : 'Camera AI Giám Sát Đang Tạm Dừng'}
+                  </p>
                   <p className="text-xs text-slate-600 mt-1">
-                    Bấm nút &ldquo;Khởi Động Camera AI&rdquo; phía trên để mở luồng hình ảnh trực tiếp.
+                    {aiState.running
+                      ? 'Bấm "Tải lại luồng" nếu hình chưa tự hiện.'
+                      : 'Bấm nút "Khởi Động Camera AI" phía trên để mở luồng hình ảnh trực tiếp.'}
                   </p>
                   <button
-                    onClick={toggleAi}
+                    onClick={aiState.running ? handleManualReload : toggleAi}
                     className="mt-4 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition"
                   >
-                    Bật Camera Ngay
+                    {aiState.running ? 'Tải lại luồng' : 'Bật Camera Ngay'}
                   </button>
                 </div>
               )}
 
-              {aiState.running && (
+              {aiState.running && !shelfErr && (
                 <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-slate-700 text-[11px] text-white">
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
                   <span className="font-bold">LIVE</span>
@@ -223,7 +314,7 @@ export default function AdminAiCameraTab({
                   Luồng: <strong className="text-purple-400 font-mono">/api/ai/video_feed</strong>
                 </span>
                 <button
-                  onClick={() => setStreamKey(Date.now())}
+                  onClick={handleManualReload}
                   className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
                   title="Tải lại luồng video"
                 >
@@ -236,40 +327,76 @@ export default function AdminAiCameraTab({
           {/* Window 2: Person / Customer Re-ID Camera */}
           {(aiConfigForm.dual_cam || aiState.dual_cam) && (
             <div className="bg-slate-950 rounded-3xl p-4 border border-amber-500/30 shadow-xl flex flex-col justify-between">
-              <div className="flex items-center justify-between px-1 pb-2 text-xs text-slate-300">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2 text-xs text-slate-300">
                 <span className="font-bold flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full bg-amber-400" />
                   Cửa Sổ 2: Camera Theo Dõi Khách Hàng (Định Danh Dáng / Áo / Mặt)
                 </span>
-                <span className="font-mono text-[11px] text-amber-300">
-                  SRC {aiState.person_source ?? aiConfigForm.person_source}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleCameraFlip && toggleCameraFlip('person_mirror')}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 border ${
+                      aiState.person_mirror
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                    }`}
+                    title="Lật gương trái - phải Camera Khách Hàng"
+                  >
+                    <FlipHorizontal2 className="w-3.5 h-3.5" /> Lật ngang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleCameraFlip && toggleCameraFlip('person_flip_v')}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center gap-1 border ${
+                      aiState.person_flip_v
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
+                        : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                    }`}
+                    title="Lật ngược trên - dưới Camera Khách Hàng"
+                  >
+                    <FlipVertical2 className="w-3.5 h-3.5" /> Lật dọc
+                  </button>
+                  <span className="font-mono text-[11px] text-amber-300 ml-1">
+                    SRC {aiState.person_source ?? aiConfigForm.person_source}
+                  </span>
+                </div>
               </div>
               <div className="relative rounded-2xl overflow-hidden bg-black aspect-video flex items-center justify-center">
-                {aiState.running && aiState.dual_cam ? (
-                  <img
-                    key={`person-${streamKey}`}
-                    src={personFeedSrc}
-                    alt="Person Re-ID Video Feed"
-                    className="w-full h-full object-contain"
-                    onError={(e) => {
-                      if (!e.target.src.includes('127.0.0.1')) {
-                        e.target.src = 'http://127.0.0.1:5001/video_feed_person';
-                      }
-                    }}
-                  />
+                {aiState.running && aiState.dual_cam && !personErr ? (
+                  <>
+                    <img
+                      key={`admin-person-${streamKey}`}
+                      src={personFeedSrc}
+                      alt="Person Re-ID Video Feed"
+                      className="w-full h-full object-contain block"
+                      onLoad={() => setPersonLoaded(true)}
+                      onError={() => {
+                        setPersonLoaded(false);
+                        setPersonErr(true);
+                      }}
+                    />
+                    {!personLoaded && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 text-slate-300 text-xs gap-2 pointer-events-none">
+                        <RefreshCw className="w-5 h-5 animate-spin text-amber-400" />
+                        <span>Đang kết nối luồng Camera Khách Hàng...</span>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="text-center p-8 text-slate-500">
                     <Users className="w-10 h-10 mx-auto mb-2 opacity-30" />
                     <p className="text-sm font-bold text-slate-400">
                       {aiState.running
-                        ? 'Hãy bấm "Áp Dụng Cài Đặt" để bật Camera Khách Hàng'
+                        ? aiState.dual_cam
+                          ? 'Đang thử kết nối lại Camera Khách Hàng...'
+                          : 'Hãy bấm "Áp Dụng Cài Đặt" để bật Camera Khách Hàng'
                         : 'Camera Theo Dõi Khách Hàng Đang Tạm Dừng'}
                     </p>
                   </div>
                 )}
 
-                {aiState.running && aiState.dual_cam && (
+                {aiState.running && aiState.dual_cam && !personErr && (
                   <div className="absolute top-3 left-3 flex items-center gap-2 bg-slate-900/80 backdrop-blur-md px-3 py-1.5 rounded-xl border border-amber-500/40 text-[11px] text-white">
                     <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
                     <span className="font-bold">PERSON CAM</span>
@@ -290,7 +417,7 @@ export default function AdminAiCameraTab({
                     Luồng: <strong className="text-amber-300 font-mono">/api/ai/video_feed_person</strong>
                   </span>
                   <button
-                    onClick={() => setStreamKey(Date.now())}
+                    onClick={handleManualReload}
                     className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-[11px] font-bold transition flex items-center gap-1 border border-slate-700"
                   >
                     <RefreshCw className="w-3 h-3" /> Tải lại luồng

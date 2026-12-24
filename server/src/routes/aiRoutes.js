@@ -39,6 +39,10 @@ let aiConfig = {
   source: 1, // Shelf / Product camera (Iriun Webcam #1)
   dual_cam: true,
   person_source: 0, // Dedicated Customer Re-ID camera (Webcam Laptop)
+  shelf_mirror: Boolean(store.data.aiState.shelf_mirror ?? false),
+  shelf_flip_v: Boolean(store.data.aiState.shelf_flip_v ?? false),
+  person_mirror: Boolean(store.data.aiState.person_mirror ?? true),
+  person_flip_v: Boolean(store.data.aiState.person_flip_v ?? false),
   device: '0',
   mode: 'both', // 'both', 'products', 'person'
   conf: 0.35,
@@ -547,19 +551,58 @@ function forwardControl(payloadObj) {
 
 // 4. CONTROL SETTINGS DYNAMICALLY (Admin)
 router.post('/control', requireAdmin, async (req, res) => {
-  const { source, mode, conf, mirror, dual_cam, person_source } = req.body || {};
+  const {
+    source,
+    mode,
+    conf,
+    mirror,
+    shelf_mirror,
+    shelf_flip_v,
+    person_mirror,
+    person_flip_v,
+    dual_cam,
+    person_source
+  } = req.body || {};
   if (source !== undefined) aiConfig.source = source;
   if (mode !== undefined) aiConfig.mode = mode;
   if (conf !== undefined) aiConfig.conf = conf;
   if (dual_cam !== undefined) aiConfig.dual_cam = Boolean(dual_cam);
   if (person_source !== undefined) aiConfig.person_source = person_source;
+  if (shelf_mirror !== undefined) {
+    aiConfig.shelf_mirror = Boolean(shelf_mirror);
+    store.data.aiState.shelf_mirror = aiConfig.shelf_mirror;
+  }
+  if (shelf_flip_v !== undefined) {
+    aiConfig.shelf_flip_v = Boolean(shelf_flip_v);
+    store.data.aiState.shelf_flip_v = aiConfig.shelf_flip_v;
+  }
+  if (person_mirror !== undefined) {
+    aiConfig.person_mirror = Boolean(person_mirror);
+    store.data.aiState.person_mirror = aiConfig.person_mirror;
+  }
+  if (person_flip_v !== undefined) {
+    aiConfig.person_flip_v = Boolean(person_flip_v);
+    store.data.aiState.person_flip_v = aiConfig.person_flip_v;
+  }
+  if (
+    shelf_mirror !== undefined ||
+    shelf_flip_v !== undefined ||
+    person_mirror !== undefined ||
+    person_flip_v !== undefined
+  ) {
+    persistAiState();
+  }
 
   const controlBody = {
     source: aiConfig.source,
     model_mode: aiConfig.mode,
     conf: aiConfig.conf,
     dual_cam: aiConfig.dual_cam,
-    person_source: aiConfig.person_source
+    person_source: aiConfig.person_source,
+    shelf_mirror: aiConfig.shelf_mirror,
+    shelf_flip_v: aiConfig.shelf_flip_v,
+    person_mirror: aiConfig.person_mirror,
+    person_flip_v: aiConfig.person_flip_v
   };
   if (mirror !== undefined) controlBody.mirror = Boolean(mirror);
 

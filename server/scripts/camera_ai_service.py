@@ -91,7 +91,11 @@ class AIState:
         self.person_fps = 0.0
         self.resolution = (1280, 720)
         self.person_resolution = (640, 480)
-        self.mirror = True
+        self.mirror = False
+        self.shelf_mirror = False
+        self.shelf_flip_v = False
+        self.person_mirror = True
+        self.person_flip_v = False
         self.device = "0" if torch.cuda.is_available() else "cpu"
         self.detections = []
         self.customer_detected = False
@@ -991,8 +995,12 @@ def camera_inference_loop():
         if not ret or raw is None:
             continue
 
-        if state.mirror:
+        if state.shelf_mirror and state.shelf_flip_v:
+            raw = cv2.flip(raw, -1)
+        elif state.shelf_mirror:
             raw = cv2.flip(raw, 1)
+        elif state.shelf_flip_v:
+            raw = cv2.flip(raw, 0)
 
         loop_idx += 1
         h, w = raw.shape[:2]
@@ -1032,8 +1040,12 @@ def camera_inference_loop():
                 ret_p, raw_p, last_person_seq = cap_person.read_latest(last_person_seq, timeout=0.001)
                 if ret_p and raw_p is not None:
                     person_loop_idx += 1
-                    if state.mirror:
+                    if state.person_mirror and state.person_flip_v:
+                        raw_p = cv2.flip(raw_p, -1)
+                    elif state.person_mirror:
                         raw_p = cv2.flip(raw_p, 1)
+                    elif state.person_flip_v:
+                        raw_p = cv2.flip(raw_p, 0)
                     ph_raw, pw_raw = raw_p.shape[:2]
                     if pw_raw > target_w:
                         sc_p = target_w / pw_raw
@@ -1453,6 +1465,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "dual_cam": state.dual_cam,
                     "person_source": state.person_source,
                     "model_mode": state.model_mode,
+                    "shelf_mirror": state.shelf_mirror,
+                    "shelf_flip_v": state.shelf_flip_v,
+                    "person_mirror": state.person_mirror,
+                    "person_flip_v": state.person_flip_v,
                     "customer_detected": state.customer_detected,
                     "customer_count": state.customer_count,
                     "customers_present": state.customers_present,
@@ -1489,6 +1505,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                         state.conf_threshold = max(0.1, min(0.9, float(data['conf'])))
                     if 'mirror' in data:
                         state.mirror = bool(data['mirror'])
+                        state.shelf_mirror = bool(data['mirror'])
+                    if 'shelf_mirror' in data:
+                        state.shelf_mirror = bool(data['shelf_mirror'])
+                    if 'shelf_flip_v' in data:
+                        state.shelf_flip_v = bool(data['shelf_flip_v'])
+                    if 'person_mirror' in data:
+                        state.person_mirror = bool(data['person_mirror'])
+                    if 'person_flip_v' in data:
+                        state.person_flip_v = bool(data['person_flip_v'])
                     if 'customer_labels' in data and isinstance(data['customer_labels'], dict):
                         for k, v in data['customer_labels'].items():
                             if v and str(v).strip():
@@ -1569,7 +1594,10 @@ def main():
     state.model_mode = args.mode
     state.imgsz = args.imgsz
     state.product_imgsz = args.product_imgsz
-    state.mirror = not args.no_mirror
+    if args.no_mirror:
+        state.mirror = False
+        state.shelf_mirror = False
+        state.person_mirror = False
 
     cam_thread = threading.Thread(target=camera_inference_loop, daemon=True)
     cam_thread.start()
