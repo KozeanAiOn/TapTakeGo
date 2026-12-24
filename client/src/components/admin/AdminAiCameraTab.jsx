@@ -20,8 +20,10 @@ export default function AdminAiCameraTab({
   saveAiCustomerLabel,
   customers
 }) {
-  const shelfFeedSrc = buildAuthenticatedUrl(aiState.streamUrl || '/api/ai/video_feed');
-  const personFeedSrc = buildAuthenticatedUrl(aiState.personStreamUrl || '/api/ai/video_feed_person');
+  const shelfBase = buildAuthenticatedUrl(aiState.streamUrl || '/api/ai/video_feed');
+  const personBase = buildAuthenticatedUrl(aiState.personStreamUrl || '/api/ai/video_feed_person');
+  const shelfFeedSrc = `${shelfBase}${shelfBase.includes('?') ? '&' : '?'}t=${streamKey}`;
+  const personFeedSrc = `${personBase}${personBase.includes('?') ? '&' : '?'}t=${streamKey}`;
 
   return (
     <div className="space-y-6">

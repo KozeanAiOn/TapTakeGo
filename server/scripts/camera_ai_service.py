@@ -1372,6 +1372,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
         self.send_header('Pragma', 'no-cache')
         self.send_header('Expires', '0')
+        self.send_header('X-Accel-Buffering', 'no')
         self.end_headers()
         try:
             last_sent_counter = -1
@@ -1394,7 +1395,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self.wfile.write(header)
                     self.wfile.write(jpeg_bytes)
                     self.wfile.write(b'\r\n')
-        except (ConnectionResetError, BrokenPipeError):
+                    self.wfile.flush()
+        except (ConnectionResetError, BrokenPipeError, OSError):
             pass
 
     def _send_jpeg_snapshot(self, jpeg_bytes):

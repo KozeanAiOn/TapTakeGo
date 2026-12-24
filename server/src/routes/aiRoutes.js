@@ -627,7 +627,13 @@ function proxyAiGet(req, res, targetPath, errLabel) {
       method: 'GET'
     },
     (proxyRes) => {
-      res.writeHead(proxyRes.statusCode, proxyRes.headers);
+      const headers = {
+        ...proxyRes.headers,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Accel-Buffering': 'no'
+      };
+      res.writeHead(proxyRes.statusCode || 200, headers);
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
       proxyRes.pipe(res);
     }
   );

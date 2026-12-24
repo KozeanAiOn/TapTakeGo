@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   apiFetch,
   getAuthToken,
@@ -60,6 +60,9 @@ export default function CameraKiosk() {
   const [statusNotice, setStatusNotice] = useState('');
   const [shelfImgError, setShelfImgError] = useState(false);
   const [personImgError, setPersonImgError] = useState(false);
+  const [shelfFrameLoaded, setShelfFrameLoaded] = useState(false);
+  const [personFrameLoaded, setPersonFrameLoaded] = useState(false);
+  const prevStreamSigRef = useRef('');
 
   const [aiState, setAiState] = useState({
     running: false,
@@ -86,18 +89,36 @@ export default function CameraKiosk() {
     try {
       const res = await apiFetch('/ai/status');
       if (res && res.success) {
+        const nextRunning = Boolean(res.running);
+        const nextFps = res.stats?.fps || 0;
+        const nextPersonFps = res.stats?.person_fps || 0;
+        const nextDual = res.stats?.dual_cam ?? Boolean(res.config?.dual_cam);
+        const nextSource = res.stats?.source ?? 1;
+        const nextPersonSource = res.stats?.person_source ?? res.config?.person_source ?? 0;
+
+        // Auto-refresh MJPEG URL whenever AI transitions offline->online, starts producing frames, or changes camera source
+        const sig = `${nextRunning}|${nextFps > 0}|${nextPersonFps > 0}|${nextDual}|${nextSource}|${nextPersonSource}`;
+        if (prevStreamSigRef.current && prevStreamSigRef.current !== sig && nextRunning) {
+          setShelfImgError(false);
+          setPersonImgError(false);
+          setShelfFrameLoaded(false);
+          setPersonFrameLoaded(false);
+          setStreamKey(Date.now());
+        }
+        prevStreamSigRef.current = sig;
+
         setAiState({
-          running: Boolean(res.running),
+          running: nextRunning,
           streamUrl: res.streamUrl || '/api/ai/video_feed',
           personStreamUrl: res.personStreamUrl || '/api/ai/video_feed_person',
-          fps: res.stats?.fps || 0,
-          person_fps: res.stats?.person_fps || 0,
+          fps: nextFps,
+          person_fps: nextPersonFps,
           resolution: res.stats?.resolution || [1280, 720],
           person_resolution: res.stats?.person_resolution || [640, 480],
           device: res.stats?.device || '0',
-          source: res.stats?.source ?? 1,
-          dual_cam: res.stats?.dual_cam ?? Boolean(res.config?.dual_cam),
-          person_source: res.stats?.person_source ?? res.config?.person_source ?? 0,
+          source: nextSource,
+          dual_cam: nextDual,
+          person_source: nextPersonSource,
           customer_detected: Boolean(res.stats?.customer_detected),
           customer_count: res.stats?.customer_count || 0,
           customers_present: res.stats?.customers_present || [],
@@ -140,6 +161,33 @@ export default function CameraKiosk() {
     const timer = setInterval(fetchAiStatus, 1800);
     return () => clearInterval(timer);
   }, [adminUser, fetchAiStatus]);
+
+  // Watchdog: if AI reports live frames (fps > 0) but MJPEG <img> hasn't painted yet (or errored), auto-reconnect
+  useEffect(() => {
+    if (!adminUser || !aiState.running) return undefined;
+    const needsShelf = (viewMode === 'both' || viewMode === 'shelf') && aiState.fps > 0 && (!shelfFrameLoaded || shelfImgError);
+    const needsPerson = ((viewMode === 'both' && aiState.dual_cam) || viewMode === 'person') && aiState.person_fps > 0 && (!personFrameLoaded || personImgError);
+    if (!needsShelf && !needsPerson) return undefined;
+
+    const retryTimer = setTimeout(() => {
+      setShelfImgError(false);
+      setPersonImgError(false);
+      setStreamKey(Date.now());
+    }, 3500);
+    return () => clearTimeout(retryTimer);
+  }, [
+    adminUser,
+    aiState.running,
+    aiState.fps,
+    aiState.person_fps,
+    aiState.dual_cam,
+    viewMode,
+    shelfFrameLoaded,
+    personFrameLoaded,
+    shelfImgError,
+    personImgError,
+    streamKey
+  ]);
 
   const handleAdminLogin = async (e) => {
     e.preventDefault();
@@ -209,6 +257,8 @@ export default function CameraKiosk() {
   const handleReloadStreams = () => {
     setShelfImgError(false);
     setPersonImgError(false);
+    setShelfFrameLoaded(false);
+    setPersonFrameLoaded(false);
     setStreamKey(Date.now());
     fetchAiStatus();
   };
@@ -478,15 +528,27 @@ export default function CameraKiosk() {
                 </div>
               </div>
 
-              <div className="relative flex-1 bg-black flex items-center justify-center min-h-[240px]">
+              <div className="relative flex-1 bg-black flex items-center justify-center min-h-[240px] aspect-video">
                 {aiState.running && !shelfImgError ? (
-                  <img
-                    key={`kiosk-shelf-${streamKey}`}
-                    src={shelfFeedSrc}
-                    alt="Luồng Camera Kệ Hàng AI"
-                    className="w-full h-full max-h-[calc(100vh-170px)] object-contain"
-                    onError={() => setShelfImgError(true)}
-                  />
+                  <>
+                    <img
+                      key={`kiosk-shelf-${streamKey}`}
+                      src={shelfFeedSrc}
+                      alt="Luồng Camera Kệ Hàng AI"
+                      className="w-full h-full max-h-[calc(100vh-170px)] object-contain block"
+                      onLoad={() => setShelfFrameLoaded(true)}
+                      onError={() => {
+                        setShelfFrameLoaded(false);
+                        setShelfImgError(true);
+                      }}
+                    />
+                    {!shelfFrameLoaded && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 text-zinc-300 text-xs gap-2 pointer-events-none">
+                        <RefreshCw className="w-5 h-5 animate-spin text-[#0A84FF]" />
+                        <span>Đang kết nối luồng Camera Kệ Hàng...</span>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="text-center p-6 max-w-xs">
                     <Video className="w-10 h-10 mx-auto mb-2.5 text-zinc-600" />
@@ -539,15 +601,27 @@ export default function CameraKiosk() {
                 </div>
               </div>
 
-              <div className="relative flex-1 bg-black flex items-center justify-center min-h-[240px]">
+              <div className="relative flex-1 bg-black flex items-center justify-center min-h-[240px] aspect-video">
                 {aiState.running && aiState.dual_cam && !personImgError ? (
-                  <img
-                    key={`kiosk-person-${streamKey}`}
-                    src={personFeedSrc}
-                    alt="Luồng Camera Theo Dõi Khách Hàng"
-                    className="w-full h-full max-h-[calc(100vh-170px)] object-contain"
-                    onError={() => setPersonImgError(true)}
-                  />
+                  <>
+                    <img
+                      key={`kiosk-person-${streamKey}`}
+                      src={personFeedSrc}
+                      alt="Luồng Camera Theo Dõi Khách Hàng"
+                      className="w-full h-full max-h-[calc(100vh-170px)] object-contain block"
+                      onLoad={() => setPersonFrameLoaded(true)}
+                      onError={() => {
+                        setPersonFrameLoaded(false);
+                        setPersonImgError(true);
+                      }}
+                    />
+                    {!personFrameLoaded && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 text-zinc-300 text-xs gap-2 pointer-events-none">
+                        <RefreshCw className="w-5 h-5 animate-spin text-amber-400" />
+                        <span>Đang kết nối luồng Camera Khách Hàng...</span>
+                      </div>
+                    )}
+                  </>
                 ) : (
                   <div className="text-center p-6 max-w-xs">
                     <Users className="w-10 h-10 mx-auto mb-2.5 text-zinc-600" />
