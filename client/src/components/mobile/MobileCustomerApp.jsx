@@ -632,7 +632,13 @@ export default function MobileCustomerApp({
                   </div>
                   <div className="min-w-0">
                     <p className="text-[11px] text-zinc-400">Mã thẻ RFID liên kết</p>
-                    <p className="font-mono font-bold text-sm tracking-wider truncate">
+                    <p
+                      className={`text-sm truncate ${
+                        user?.rfid_card_id
+                          ? 'font-mono font-bold tracking-wider text-white'
+                          : 'font-semibold text-zinc-300'
+                      }`}
+                    >
                       {user?.rfid_card_id || 'Chưa gắn thẻ'}
                     </p>
                   </div>
@@ -1030,8 +1036,11 @@ export default function MobileCustomerApp({
               <div className="min-w-0 flex-1">
                 <h2 className="text-base font-extrabold text-[#1D1D1F] truncate">{user?.name}</h2>
                 <p className="text-xs text-[#6E6E73] font-mono">{user?.phone_number}</p>
-                <p className="text-[11px] font-mono text-[#0071E3] font-semibold mt-0.5">
-                  RFID: {user?.rfid_card_id || 'Chưa gắn thẻ'}
+                <p className="text-[11px] text-[#0071E3] font-semibold mt-0.5">
+                  RFID:{' '}
+                  <span className={user?.rfid_card_id ? 'font-mono' : ''}>
+                    {user?.rfid_card_id || 'Chưa gắn thẻ'}
+                  </span>
                 </p>
               </div>
             </div>

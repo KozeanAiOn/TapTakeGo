@@ -490,8 +490,8 @@ export default function MobileAuthScreen({
                       setRegUid(e.target.value);
                       setUidCheckStatus('');
                     }}
-                    placeholder="VD: 4F BC 4B 41 (có thể gắn sau)"
-                    className={`w-full min-h-12 pl-11 pr-4 text-sm font-mono uppercase rounded-2xl border bg-[#F5F5F7]/70 focus:bg-white focus:outline-none focus:ring-2 transition ${
+                    placeholder="VD: 4F BC 4B 41 (có thể để trống)"
+                    className={`w-full min-h-12 pl-11 pr-4 text-sm font-mono uppercase placeholder:font-sans placeholder:normal-case rounded-2xl border bg-[#F5F5F7]/70 focus:bg-white focus:outline-none focus:ring-2 transition ${
                       uidCheckStatus === 'ok'
                         ? 'border-emerald-400 focus:ring-emerald-400/25'
                         : uidCheckStatus === 'taken'
