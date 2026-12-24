@@ -12,12 +12,14 @@ import {
 } from './services/api';
 import CustomerPortal from './components/CustomerPortal';
 import ExitCheckoutKiosk from './components/ExitCheckoutKiosk';
+import CameraKiosk from './components/CameraKiosk';
 import AdminPortal from './components/AdminPortal';
 import BrandLogo from './components/BrandLogo';
 import RfidRegisterModal from './components/RfidRegisterModal';
 import {
   Smartphone,
   Tv,
+  Camera,
   Settings,
   User,
   Shield,
@@ -34,6 +36,11 @@ export default function App() {
     typeof window !== 'undefined' &&
     (window.location.pathname.toLowerCase().startsWith('/kiosk') ||
       new URLSearchParams(window.location.search).get('view') === 'kiosk');
+
+  const isCameraRoute =
+    typeof window !== 'undefined' &&
+    (window.location.pathname.toLowerCase().startsWith('/camera') ||
+      new URLSearchParams(window.location.search).get('view') === 'camera');
 
   const isApkCustomerApp =
     typeof window !== 'undefined' &&
@@ -279,6 +286,13 @@ export default function App() {
         </main>
       </div>
     );
+  }
+
+  // ==========================================
+  // 0b. STANDALONE CAMERA MONITOR (/camera)
+  // ==========================================
+  if (isCameraRoute) {
+    return <CameraKiosk />;
   }
 
   // ==========================================
@@ -537,6 +551,33 @@ export default function App() {
 
           {/* Account & Status */}
           <div className="flex items-center gap-2 shrink-0">
+            {isAdmin && (
+              <div className="hidden sm:flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.open('/camera', 'ttg_camera_kiosk', 'width=1160,height=740,resizable=yes')
+                  }
+                  title="Mở cửa sổ riêng chỉ hiển thị Camera AI (đặt cạnh Kệ Hàng)"
+                  className="px-2.5 py-1.5 rounded-xl bg-[#1D1D1F] hover:bg-black text-white text-xs font-semibold transition inline-flex items-center gap-1.5 shadow-sm"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#0A84FF]" />
+                  <span>Cửa sổ Camera</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.open('/kiosk', 'ttg_exit_kiosk', 'width=1160,height=740,resizable=yes')
+                  }
+                  title="Mở cửa sổ Kiosk Thanh Toán riêng"
+                  className="px-2.5 py-1.5 rounded-xl bg-[#EFEFF4] hover:bg-slate-200 text-[#1D1D1F] text-xs font-semibold transition inline-flex items-center gap-1.5"
+                >
+                  <Tv className="w-3.5 h-3.5 text-[#0071E3]" />
+                  <span className="hidden lg:inline">Kiosk</span>
+                </button>
+              </div>
+            )}
+
             {isApkCustomerApp && (
               <button
                 type="button"

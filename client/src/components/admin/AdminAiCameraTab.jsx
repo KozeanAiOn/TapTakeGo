@@ -1,6 +1,6 @@
 import React from 'react';
 import { buildAuthenticatedUrl } from '../../services/api';
-import { Camera, RefreshCw, Video, Users, Package } from 'lucide-react';
+import { Camera, RefreshCw, Video, Users, Package, ExternalLink } from 'lucide-react';
 
 export default function AdminAiCameraTab({
   aiState,
@@ -46,6 +46,18 @@ export default function AdminAiCameraTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+          <button
+            type="button"
+            onClick={() =>
+              window.open('/camera', 'ttg_camera_kiosk', 'width=1160,height=740,resizable=yes')
+            }
+            className="flex items-center gap-1.5 px-4 py-2.5 rounded-2xl text-xs font-bold bg-slate-900 hover:bg-black text-white transition shadow-sm"
+            title="Mở cửa sổ chỉ hiển thị Camera giống Kiosk để đặt cạnh tab Kệ Hàng"
+          >
+            <ExternalLink className="w-4 h-4 text-sky-400" />
+            <span>Mở Cửa Sổ Riêng (/camera)</span>
+          </button>
+
           <button
             onClick={toggleAi}
             disabled={aiLoading}
