@@ -135,9 +135,11 @@ export default function AdminPortal() {
     resolution: [1280, 720],
     person_resolution: [640, 480],
     device: '0',
-    source: 1,
+    source: 2,
+    source_profile: 'iriun',
     dual_cam: true,
-    person_source: 0,
+    person_source: 3,
+    person_profile: 'usb',
     shelf_mirror: false,
     shelf_flip_v: false,
     person_mirror: true,
@@ -158,9 +160,9 @@ export default function AdminPortal() {
   const [editingAiCustomerId, setEditingAiCustomerId] = useState(null);
   const [aiCustomerNameInput, setAiCustomerNameInput] = useState('');
   const [aiConfigForm, setAiConfigForm] = useState({
-    source: 1, // Camera 1: Iriun Webcam #1 (Kệ hàng / Vật phẩm)
+    source: 'iriun', // 'iriun' | 'usb'
     dual_cam: true,
-    person_source: 0, // Camera 0: Webcam Laptop (Nhận diện khách)
+    person_source: 'usb', // 'iriun' | 'usb'
     mode: 'both',
     conf: 0.35
   });
@@ -576,9 +578,11 @@ export default function AdminPortal() {
           resolution: res.stats?.resolution || [1280, 720],
           person_resolution: res.stats?.person_resolution || [640, 480],
           device: res.stats?.device || '0',
-          source: res.stats?.source ?? 1,
+          source: res.stats?.source ?? 2,
+          source_profile: res.stats?.source_profile || 'iriun',
           dual_cam: res.stats?.dual_cam ?? Boolean(res.config?.dual_cam),
-          person_source: res.stats?.person_source ?? res.config?.person_source ?? 0,
+          person_source: res.stats?.person_source ?? res.config?.person_source ?? 3,
+          person_profile: res.stats?.person_profile || 'usb',
           shelf_mirror: Boolean(res.stats?.shelf_mirror ?? res.config?.shelf_mirror ?? false),
           shelf_flip_v: Boolean(res.stats?.shelf_flip_v ?? res.config?.shelf_flip_v ?? false),
           person_mirror: Boolean(res.stats?.person_mirror ?? res.config?.person_mirror ?? true),
@@ -598,11 +602,13 @@ export default function AdminPortal() {
         });
         if (res.running && !aiFormSyncedRef.current) {
           aiFormSyncedRef.current = true;
+          const normalizeProfile = (prof, fallback) =>
+            prof === 'iriun' || prof === 'usb' ? prof : fallback;
           setAiConfigForm((prev) => ({
             ...prev,
-            source: res.stats?.source ?? prev.source,
+            source: normalizeProfile(res.stats?.source_profile, prev.source),
             dual_cam: res.stats?.dual_cam ?? prev.dual_cam,
-            person_source: res.stats?.person_source ?? prev.person_source,
+            person_source: normalizeProfile(res.stats?.person_profile, prev.person_source),
             mode: res.stats?.model_mode || prev.mode
           }));
         }

@@ -78,22 +78,10 @@ export default function AdminAiCameraTab({
   const shelfFeedSrc = `${shelfBase}${shelfBase.includes('?') ? '&' : '?'}t=${streamKey}`;
   const personFeedSrc = `${personBase}${personBase.includes('?') ? '&' : '?'}t=${streamKey}`;
 
-  const detectedCameras = Array.isArray(aiState.available_cameras) ? aiState.available_cameras : [];
-  const cameraOptions =
-    detectedCameras.length > 0
-      ? detectedCameras.map((c) => ({ index: Number(c.index), label: `Cam ${c.index}: ${c.name}` }))
-      : [
-          { index: 0, label: 'Camera 0' },
-          { index: 1, label: 'Camera 1' },
-          { index: 2, label: 'Camera 2' },
-          { index: 3, label: 'Camera 3 (USB Webcam)' },
-          { index: 4, label: 'Camera 4' }
-        ];
-  const ensureOptionList = (selectedVal) => {
-    const num = Number(selectedVal);
-    if (Number.isNaN(num) || cameraOptions.some((o) => o.index === num)) return cameraOptions;
-    return [...cameraOptions, { index: num, label: `Camera ${num}` }];
-  };
+  const cameraOptions = [
+    { value: 'iriun', label: 'Cam Iriun' },
+    { value: 'usb', label: 'Webcam USB' }
+  ];
 
   return (
     <div className="space-y-6">
@@ -171,12 +159,12 @@ export default function AdminAiCameraTab({
           <div className="flex items-center gap-2">
             <span className="text-slate-400 font-bold">Cam Vật Phẩm:</span>
             <select
-              value={aiConfigForm.source}
-              onChange={(e) => setAiConfigForm((p) => ({ ...p, source: Number(e.target.value) }))}
+              value={aiConfigForm.source === 'usb' ? 'usb' : 'iriun'}
+              onChange={(e) => setAiConfigForm((p) => ({ ...p, source: e.target.value }))}
               className="bg-slate-800 border border-slate-700 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
             >
-              {ensureOptionList(aiConfigForm.source).map((cam) => (
-                <option key={cam.index} value={cam.index}>
+              {cameraOptions.map((cam) => (
+                <option key={cam.value} value={cam.value}>
                   {cam.label}
                 </option>
               ))}
@@ -187,12 +175,12 @@ export default function AdminAiCameraTab({
             <div className="flex items-center gap-2">
               <span className="text-amber-300 font-bold">Cam Khách Hàng:</span>
               <select
-                value={aiConfigForm.person_source}
-                onChange={(e) => setAiConfigForm((p) => ({ ...p, person_source: Number(e.target.value) }))}
+                value={aiConfigForm.person_source === 'iriun' ? 'iriun' : 'usb'}
+                onChange={(e) => setAiConfigForm((p) => ({ ...p, person_source: e.target.value }))}
                 className="bg-slate-800 border border-amber-500/40 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
               >
-                {ensureOptionList(aiConfigForm.person_source).map((cam) => (
-                  <option key={cam.index} value={cam.index}>
+                {cameraOptions.map((cam) => (
+                  <option key={cam.value} value={cam.value}>
                     {cam.label}
                   </option>
                 ))}

@@ -36,9 +36,9 @@ function persistAiState() {
 let aiConfig = {
   host: process.env.AI_SERVICE_HOST || store.data.aiState.remoteHost || '127.0.0.1',
   port: Number(process.env.AI_SERVICE_PORT || store.data.aiState.remotePort) || 5001,
-  source: 1, // Shelf / Product camera (Iriun Webcam #1)
+  source: 'iriun', // Shelf / Product camera (Cam Iriun)
   dual_cam: true,
-  person_source: 0, // Dedicated Customer Re-ID camera (Webcam Laptop)
+  person_source: 'usb', // Dedicated Customer Re-ID camera (Webcam USB)
   shelf_mirror: Boolean(store.data.aiState.shelf_mirror ?? false),
   shelf_flip_v: Boolean(store.data.aiState.shelf_flip_v ?? false),
   person_mirror: Boolean(store.data.aiState.person_mirror ?? true),
@@ -337,6 +337,8 @@ router.get('/status', async (req, res) => {
       fps: 0,
       person_fps: 0,
       dual_cam: aiConfig.dual_cam,
+      source_profile: aiConfig.source === 'usb' ? 'usb' : 'iriun',
+      person_profile: aiConfig.person_source === 'iriun' ? 'iriun' : 'usb',
       person_source: aiConfig.person_source,
       customer_detected: false,
       customer_count: 0,

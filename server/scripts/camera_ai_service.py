@@ -82,9 +82,11 @@ class AIState:
         self.frame_cond = threading.Condition(self.lock)
         self.person_frame_cond = threading.Condition(self.lock)
         self.running = True
-        self.camera_source = 1  # Default 1 for Iriun Webcam #1 (Shelf / Products)
+        self.camera_source = 2  # Resolved index for Shelf / Products
+        self.source_profile = "iriun"  # "iriun" | "usb"
         self.dual_cam = False
-        self.person_source = 0  # Default 0 for Webcam Laptop (Customer Re-ID)
+        self.person_source = 3  # Resolved index for Customer Re-ID
+        self.person_profile = "usb"  # "iriun" | "usb"
         self.model_mode = "both"  # "both", "products", "person"
         self.conf_threshold = 0.35
         self.imgsz = 640
@@ -143,72 +145,92 @@ def detect_windows_cameras():
     return cams
 
 
-def resolve_auto_cameras(cams, requested_shelf, requested_person):
-    """Pick optimal Shelf (Iriun Webcam first) and Person (USB Webcam or Laptop Webcam) indices."""
-    def _is_virtual(name):
-        n = (name or "").lower()
-        return any(k in n for k in ("iriun", "obs", "virtual", "camo", "droidcam", "snap"))
+def _is_virtual_cam(name):
+    n = (name or "").lower()
+    return any(k in n for k in ("iriun", "obs", "virtual", "camo", "droidcam", "snap"))
 
-    def _is_laptop(name):
-        n = (name or "").lower()
-        return any(
-            k in n
-            for k in (
-                "hp ",
-                "wide vision",
-                "integrated",
-                "built-in",
-                "facetime",
-                "hd user facing",
-                "lenovo",
-                "asus",
-                "acer",
-                "dell",
-                "realtek",
-            )
+
+def _is_laptop_cam(name):
+    n = (name or "").lower()
+    return any(
+        k in n
+        for k in (
+            "hp ",
+            "wide vision",
+            "integrated",
+            "built-in",
+            "facetime",
+            "hd user facing",
+            "lenovo",
+            "asus",
+            "acer",
+            "dell",
+            "realtek",
         )
+    )
 
-    shelf_src = requested_shelf
-    person_src = requested_person
 
-    if str(requested_shelf).lower() == "auto":
-        # Priority 1: Iriun Webcam (#1 before #2) for Shelf / Product detection
+def infer_camera_profile(index, cams, fallback="usb"):
+    cam = next((c for c in cams if int(c["index"]) == int(index)), None)
+    if cam and "iriun" in cam["name"].lower():
+        return "iriun"
+    if cam:
+        return "usb"
+    return fallback
+
+
+def resolve_named_camera(requested, cams, default_kind="iriun", exclude_index=None):
+    """Resolve 'iriun', 'usb', 'auto', or numeric index into (resolved_index, profile)."""
+    raw = str(requested if requested is not None else default_kind).strip().lower()
+    if raw == "auto" or raw == "":
+        raw = default_kind
+
+    if raw == "iriun":
         iriun = sorted(
             [c for c in cams if "iriun" in c["name"].lower()],
             key=lambda x: ("#2" in x["name"], x["index"])
         )
-        # Priority 2: External USB Webcam if Iriun is absent
-        ext = [c for c in cams if not _is_virtual(c["name"]) and not _is_laptop(c["name"])]
+        if exclude_index is not None:
+            non_excl = [c for c in iriun if c["index"] != exclude_index]
+            if non_excl:
+                return non_excl[0]["index"], "iriun"
         if iriun:
-            shelf_src = iriun[0]["index"]
-        elif ext:
-            shelf_src = ext[0]["index"]
-        elif len(cams) > 1:
-            shelf_src = cams[1]["index"]
-        else:
-            shelf_src = 0
-    elif str(requested_shelf).isdecimal():
-        shelf_src = int(requested_shelf)
+            return iriun[0]["index"], "iriun"
+        return 2, "iriun"
 
-    if str(requested_person).lower() == "auto":
-        # Priority 1: External USB Webcam (not same as shelf_src)
-        ext = [c for c in cams if not _is_virtual(c["name"]) and not _is_laptop(c["name"]) and c["index"] != shelf_src]
-        # Priority 2: Integrated Laptop Webcam (not same as shelf_src)
-        laptop = [c for c in cams if _is_laptop(c["name"]) and c["index"] != shelf_src]
-        # Priority 3: Any other camera != shelf_src
-        other_any = [c for c in cams if c["index"] != shelf_src]
-        if ext:
-            person_src = ext[0]["index"]
-        elif laptop:
-            person_src = laptop[0]["index"]
-        elif other_any:
-            person_src = other_any[0]["index"]
-        else:
-            person_src = 0
-    elif str(requested_person).isdecimal():
-        person_src = int(requested_person)
+    if raw == "usb":
+        # Priority 1: External USB Webcam; Priority 2: Integrated Laptop Webcam
+        ext = [c for c in cams if not _is_virtual_cam(c["name"]) and not _is_laptop_cam(c["name"])]
+        laptop = [c for c in cams if _is_laptop_cam(c["name"])]
+        for pool in (ext, laptop):
+            if exclude_index is not None:
+                non_excl = [c for c in pool if c["index"] != exclude_index]
+                if non_excl:
+                    return non_excl[0]["index"], "usb"
+            if pool:
+                return pool[0]["index"], "usb"
+        other = [c for c in cams if c["index"] != exclude_index]
+        if other:
+            return other[0]["index"], "usb"
+        return 3, "usb"
 
-    return shelf_src, person_src
+    if raw.isdecimal():
+        idx = int(raw)
+        return idx, infer_camera_profile(idx, cams, fallback=default_kind)
+
+    return requested, default_kind
+
+
+def resolve_auto_cameras(cams, requested_shelf, requested_person):
+    """Pick Shelf ('iriun' default) and Person ('usb' default) indices + profiles."""
+    shelf_src, shelf_profile = resolve_named_camera(requested_shelf, cams, default_kind="iriun")
+    person_src, person_profile = resolve_named_camera(
+        requested_person,
+        cams,
+        default_kind="usb",
+        exclude_index=shelf_src if str(requested_person).strip().lower() == "auto" else None
+    )
+    return shelf_src, person_src, shelf_profile, person_profile
 
 # Whitelist only soft-drink / beverage classes from products_best.pt (excludes snacks, soap, noodles, etc.)
 SOFT_DRINK_EXACT = {
@@ -1064,28 +1086,31 @@ def camera_inference_loop():
                 state.reset_customers_requested = False
             print("[AI Vision] Reset customer IDs, face gallery, and interaction log.", flush=True)
 
-        # Check if primary shelf camera source changed dynamically
-        if state.camera_source != current_source:
-            print(f"[AI Vision] Switching primary camera from {current_source} to {state.camera_source}...", flush=True)
-            if cap:
-                cap.release()
-            current_source = state.camera_source
-            last_cam_seq = 0
-            product_tracker.reset()
-            cap, _, _ = open_capture(current_source)
-
-        # Check if dual-cam or person camera source changed dynamically
-        if state.dual_cam != current_dual_cam or state.person_source != current_person_source:
-            current_dual_cam = state.dual_cam
-            current_person_source = state.person_source
-            if cap_person:
+        # Handle dynamic source / dual-cam changes safely (release both first when swapping!)
+        shelf_changed = state.camera_source != current_source
+        person_changed = (state.dual_cam != current_dual_cam) or (state.person_source != current_person_source)
+        if shelf_changed or person_changed:
+            need_release_person_first = person_changed or (shelf_changed and state.camera_source == current_person_source)
+            if need_release_person_first and cap_person:
                 cap_person.release()
                 cap_person = None
-            last_person_seq = 0
-            last_person_boxes = []
-            if current_dual_cam and current_person_source != current_source:
-                print(f"[AI Vision] Dual-cam enabled -> opening person camera {current_person_source}...", flush=True)
-                cap_person, _, _ = open_capture(current_person_source)
+            if shelf_changed:
+                print(f"[AI Vision] Switching primary camera from {current_source} to {state.camera_source}...", flush=True)
+                if cap:
+                    cap.release()
+                    cap = None
+                current_source = state.camera_source
+                last_cam_seq = 0
+                product_tracker.reset()
+                cap, _, _ = open_capture(current_source)
+            if person_changed or need_release_person_first:
+                current_dual_cam = state.dual_cam
+                current_person_source = state.person_source
+                last_person_seq = 0
+                last_person_boxes = []
+                if current_dual_cam and current_person_source != current_source:
+                    print(f"[AI Vision] Dual-cam enabled -> opening person camera {current_person_source}...", flush=True)
+                    cap_person, _, _ = open_capture(current_person_source)
 
         if cap is None or not cap.isOpened():
             placeholder = create_no_camera_frame(
@@ -1569,8 +1594,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "person_resolution": state.person_resolution,
                     "device": state.device,
                     "source": state.camera_source,
+                    "source_profile": state.source_profile,
                     "dual_cam": state.dual_cam,
                     "person_source": state.person_source,
+                    "person_profile": state.person_profile,
                     "model_mode": state.model_mode,
                     "shelf_mirror": state.shelf_mirror,
                     "shelf_flip_v": state.shelf_flip_v,
@@ -1600,13 +1627,25 @@ class RequestHandler(BaseHTTPRequestHandler):
                 content_len = int(self.headers.get('Content-Length', 0))
                 body = self.rfile.read(content_len).decode('utf-8')
                 data = json.loads(body)
+                cams_for_resolve = None
+                if 'source' in data or 'person_source' in data or data.get('refresh_cameras'):
+                    fresh = detect_windows_cameras()
+                    if fresh:
+                        cams_for_resolve = fresh
                 with state.lock:
+                    if cams_for_resolve is not None:
+                        state.available_cameras = cams_for_resolve
+                    cams_list = state.available_cameras
                     if 'source' in data:
-                        state.camera_source = int(data['source']) if str(data['source']).isdecimal() else data['source']
+                        s_idx, s_prof = resolve_named_camera(data['source'], cams_list, default_kind="iriun")
+                        state.camera_source = s_idx
+                        state.source_profile = s_prof
                     if 'dual_cam' in data:
                         state.dual_cam = bool(data['dual_cam'])
                     if 'person_source' in data:
-                        state.person_source = int(data['person_source']) if str(data['person_source']).isdecimal() else data['person_source']
+                        p_idx, p_prof = resolve_named_camera(data['person_source'], cams_list, default_kind="usb")
+                        state.person_source = p_idx
+                        state.person_profile = p_prof
                     if 'model_mode' in data and data['model_mode'] in ('both', 'products', 'person'):
                         state.model_mode = data['model_mode']
                     if 'conf' in data:
@@ -1638,10 +1677,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                                 state.customer_labels.pop(cid_key, None)
                     if data.get('reset_customers'):
                         state.reset_customers_requested = True
-                    if data.get('refresh_cameras'):
-                        detected = detect_windows_cameras()
-                        if detected:
-                            state.available_cameras = detected
                     if isinstance(data.get('bind_customer_entry'), dict):
                         entry_info = data['bind_customer_entry']
                         ename = str(entry_info.get('name') or '').strip()
@@ -1701,11 +1736,15 @@ def main():
 
     detected_cams = detect_windows_cameras()
     state.available_cameras = detected_cams
-    resolved_shelf, resolved_person = resolve_auto_cameras(detected_cams, args.source, args.person_source)
+    resolved_shelf, resolved_person, shelf_prof, person_prof = resolve_auto_cameras(
+        detected_cams, args.source, args.person_source
+    )
 
     state.camera_source = resolved_shelf
+    state.source_profile = shelf_prof
     state.dual_cam = bool(args.dual_cam)
     state.person_source = resolved_person
+    state.person_profile = person_prof
     state.device = '0' if (args.device != 'cpu' and torch.cuda.is_available()) else 'cpu'
     state.model_mode = args.mode
     state.imgsz = args.imgsz
