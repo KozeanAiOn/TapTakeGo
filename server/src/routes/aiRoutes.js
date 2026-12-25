@@ -318,6 +318,11 @@ router.get('/status', async (req, res) => {
   const isProcessActive = Boolean(aiProcess && !aiProcess.killed);
   const liveStats = await fetchPythonStatus(aiConfig.port);
   await autoSyncLabelsWithStats(liveStats);
+  if (liveStats) {
+    if (liveStats.source !== undefined) aiConfig.source = liveStats.source;
+    if (liveStats.person_source !== undefined) aiConfig.person_source = liveStats.person_source;
+    if (liveStats.dual_cam !== undefined) aiConfig.dual_cam = Boolean(liveStats.dual_cam);
+  }
 
   res.json({
     success: true,
@@ -593,17 +598,16 @@ router.post('/control', requireAdmin, async (req, res) => {
     persistAiState();
   }
 
-  const controlBody = {
-    source: aiConfig.source,
-    model_mode: aiConfig.mode,
-    conf: aiConfig.conf,
-    dual_cam: aiConfig.dual_cam,
-    person_source: aiConfig.person_source,
-    shelf_mirror: aiConfig.shelf_mirror,
-    shelf_flip_v: aiConfig.shelf_flip_v,
-    person_mirror: aiConfig.person_mirror,
-    person_flip_v: aiConfig.person_flip_v
-  };
+  const controlBody = {};
+  if (source !== undefined) controlBody.source = aiConfig.source;
+  if (mode !== undefined) controlBody.model_mode = aiConfig.mode;
+  if (conf !== undefined) controlBody.conf = aiConfig.conf;
+  if (dual_cam !== undefined) controlBody.dual_cam = aiConfig.dual_cam;
+  if (person_source !== undefined) controlBody.person_source = aiConfig.person_source;
+  if (shelf_mirror !== undefined) controlBody.shelf_mirror = aiConfig.shelf_mirror;
+  if (shelf_flip_v !== undefined) controlBody.shelf_flip_v = aiConfig.shelf_flip_v;
+  if (person_mirror !== undefined) controlBody.person_mirror = aiConfig.person_mirror;
+  if (person_flip_v !== undefined) controlBody.person_flip_v = aiConfig.person_flip_v;
   if (mirror !== undefined) controlBody.mirror = Boolean(mirror);
 
   try {

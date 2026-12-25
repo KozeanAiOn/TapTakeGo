@@ -144,7 +144,7 @@ def detect_windows_cameras():
 
 
 def resolve_auto_cameras(cams, requested_shelf, requested_person):
-    """Pick optimal Shelf (external USB Webcam first) and Person (Laptop Webcam first) indices."""
+    """Pick optimal Shelf (Iriun Webcam first) and Person (USB Webcam or Laptop Webcam) indices."""
     def _is_virtual(name):
         n = (name or "").lower()
         return any(k in n for k in ("iriun", "obs", "virtual", "camo", "droidcam", "snap"))
@@ -172,15 +172,17 @@ def resolve_auto_cameras(cams, requested_shelf, requested_person):
     person_src = requested_person
 
     if str(requested_shelf).lower() == "auto":
-        ext = [c for c in cams if not _is_virtual(c["name"]) and not _is_laptop(c["name"])]
+        # Priority 1: Iriun Webcam (#1 before #2) for Shelf / Product detection
         iriun = sorted(
             [c for c in cams if "iriun" in c["name"].lower()],
             key=lambda x: ("#2" in x["name"], x["index"])
         )
-        if ext:
-            shelf_src = ext[0]["index"]
-        elif iriun:
+        # Priority 2: External USB Webcam if Iriun is absent
+        ext = [c for c in cams if not _is_virtual(c["name"]) and not _is_laptop(c["name"])]
+        if iriun:
             shelf_src = iriun[0]["index"]
+        elif ext:
+            shelf_src = ext[0]["index"]
         elif len(cams) > 1:
             shelf_src = cams[1]["index"]
         else:
@@ -189,13 +191,16 @@ def resolve_auto_cameras(cams, requested_shelf, requested_person):
         shelf_src = int(requested_shelf)
 
     if str(requested_person).lower() == "auto":
+        # Priority 1: External USB Webcam (not same as shelf_src)
+        ext = [c for c in cams if not _is_virtual(c["name"]) and not _is_laptop(c["name"]) and c["index"] != shelf_src]
+        # Priority 2: Integrated Laptop Webcam (not same as shelf_src)
         laptop = [c for c in cams if _is_laptop(c["name"]) and c["index"] != shelf_src]
-        other_real = [c for c in cams if not _is_virtual(c["name"]) and c["index"] != shelf_src]
+        # Priority 3: Any other camera != shelf_src
         other_any = [c for c in cams if c["index"] != shelf_src]
-        if laptop:
+        if ext:
+            person_src = ext[0]["index"]
+        elif laptop:
             person_src = laptop[0]["index"]
-        elif other_real:
-            person_src = other_real[0]["index"]
         elif other_any:
             person_src = other_any[0]["index"]
         else:
@@ -901,13 +906,25 @@ def open_capture(source, backend='auto'):
             continue
         if live:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if api == cv2.CAP_DSHOW:
+                try:
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+                except Exception:
+                    pass
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
             cap.set(cv2.CAP_PROP_FPS, 30)
-        for _ in range(3 if live else 1):
+        last_valid = None
+        for _ in range(10 if live else 1):
             ok, frame = cap.read()
-            if ok and frame is not None and frame.size and (not live or frame.max() > 3):
-                return ThreadedCapture(cap, frame), frame, api
+            if ok and frame is not None and frame.size:
+                last_valid = frame
+                if not live or frame.max() > 3:
+                    return ThreadedCapture(cap, frame), frame, api
+            if live:
+                time.sleep(0.025)
+        if last_valid is not None:
+            return ThreadedCapture(cap, last_valid), last_valid, api
         cap.release()
     # Fallback to default index
     cap = cv2.VideoCapture(source)
