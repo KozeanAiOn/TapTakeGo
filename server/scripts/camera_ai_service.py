@@ -8,6 +8,8 @@ import json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
 from pathlib import Path
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -112,8 +114,96 @@ class AIState:
         self.shelf_roi = [0.08, 0.20, 0.92, 0.92]  # Normalized [x1, y1, x2, y2]
         self.product_names = {}
         self.reset_customers_requested = False
+        self.available_cameras = []
 
 state = AIState()
+
+
+def detect_windows_cameras():
+    """Return DirectShow video devices in exact OpenCV CAP_DSHOW index order."""
+    cams = []
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            encoding="utf-8",
+            errors="replace"
+        )
+        output = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        idx = 0
+        for line in output.splitlines():
+            m = re.search(r'"([^"]+)"\s*\(video\)', line)
+            if m:
+                cams.append({"index": idx, "name": m.group(1).strip()})
+                idx += 1
+    except Exception as e:
+        print(f"[AI Vision] Camera enumeration via ffmpeg skipped: {e}", flush=True)
+    return cams
+
+
+def resolve_auto_cameras(cams, requested_shelf, requested_person):
+    """Pick optimal Shelf (external USB Webcam first) and Person (Laptop Webcam first) indices."""
+    def _is_virtual(name):
+        n = (name or "").lower()
+        return any(k in n for k in ("iriun", "obs", "virtual", "camo", "droidcam", "snap"))
+
+    def _is_laptop(name):
+        n = (name or "").lower()
+        return any(
+            k in n
+            for k in (
+                "hp ",
+                "wide vision",
+                "integrated",
+                "built-in",
+                "facetime",
+                "hd user facing",
+                "lenovo",
+                "asus",
+                "acer",
+                "dell",
+                "realtek",
+            )
+        )
+
+    shelf_src = requested_shelf
+    person_src = requested_person
+
+    if str(requested_shelf).lower() == "auto":
+        ext = [c for c in cams if not _is_virtual(c["name"]) and not _is_laptop(c["name"])]
+        iriun = sorted(
+            [c for c in cams if "iriun" in c["name"].lower()],
+            key=lambda x: ("#2" in x["name"], x["index"])
+        )
+        if ext:
+            shelf_src = ext[0]["index"]
+        elif iriun:
+            shelf_src = iriun[0]["index"]
+        elif len(cams) > 1:
+            shelf_src = cams[1]["index"]
+        else:
+            shelf_src = 0
+    elif str(requested_shelf).isdecimal():
+        shelf_src = int(requested_shelf)
+
+    if str(requested_person).lower() == "auto":
+        laptop = [c for c in cams if _is_laptop(c["name"]) and c["index"] != shelf_src]
+        other_real = [c for c in cams if not _is_virtual(c["name"]) and c["index"] != shelf_src]
+        other_any = [c for c in cams if c["index"] != shelf_src]
+        if laptop:
+            person_src = laptop[0]["index"]
+        elif other_real:
+            person_src = other_real[0]["index"]
+        elif other_any:
+            person_src = other_any[0]["index"]
+        else:
+            person_src = 0
+    elif str(requested_person).isdecimal():
+        person_src = int(requested_person)
+
+    return shelf_src, person_src
 
 # Whitelist only soft-drink / beverage classes from products_best.pt (excludes snacks, soap, noodles, etc.)
 SOFT_DRINK_EXACT = {
@@ -1478,6 +1568,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "detections_count": len(state.detections),
                     "product_counts": counts,
                     "detections": state.detections[:30],
+                    "available_cameras": state.available_cameras,
                     "timestamp": time.time()
                 }
             self.send_json_response(200, payload)
@@ -1530,6 +1621,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                                 state.customer_labels.pop(cid_key, None)
                     if data.get('reset_customers'):
                         state.reset_customers_requested = True
+                    if data.get('refresh_cameras'):
+                        detected = detect_windows_cameras()
+                        if detected:
+                            state.available_cameras = detected
                     if isinstance(data.get('bind_customer_entry'), dict):
                         entry_info = data['bind_customer_entry']
                         ename = str(entry_info.get('name') or '').strip()
@@ -1575,21 +1670,25 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 def main():
-    parser = argparse.ArgumentParser(description="Tap Take Go Camera AI Service (Iriun Webcam & Laptop Webcam)")
+    parser = argparse.ArgumentParser(description="Tap Take Go Camera AI Service (USB Webcam, Laptop & Iriun)")
     parser.add_argument('--port', type=int, default=5001, help='Port to serve video feed (default 5001)')
-    parser.add_argument('--source', default='1', help='Camera index (default 1 for Iriun Webcam #1)')
+    parser.add_argument('--source', default='auto', help='Shelf camera index or "auto" (prefers USB Webcam)')
     parser.add_argument('--device', default='0', help='CUDA device number (0) or cpu')
     parser.add_argument('--mode', default='both', choices=['both', 'products', 'person'], help='Inference mode')
     parser.add_argument('--imgsz', type=int, default=640, help='Inference image size')
     parser.add_argument('--product-imgsz', type=int, default=640, help='Product inference image size')
     parser.add_argument('--dual-cam', action='store_true', help='Enable dedicated second camera for customer Re-ID')
-    parser.add_argument('--person-source', default='0', help='Person camera index (default 0 for laptop webcam)')
+    parser.add_argument('--person-source', default='auto', help='Person camera index or "auto" (prefers Laptop Webcam)')
     parser.add_argument('--no-mirror', action='store_true', help='Disable horizontal mirror flip')
     args = parser.parse_args()
 
-    state.camera_source = int(args.source) if args.source.isdecimal() else args.source
+    detected_cams = detect_windows_cameras()
+    state.available_cameras = detected_cams
+    resolved_shelf, resolved_person = resolve_auto_cameras(detected_cams, args.source, args.person_source)
+
+    state.camera_source = resolved_shelf
     state.dual_cam = bool(args.dual_cam)
-    state.person_source = int(args.person_source) if str(args.person_source).isdecimal() else args.person_source
+    state.person_source = resolved_person
     state.device = '0' if (args.device != 'cpu' and torch.cuda.is_available()) else 'cpu'
     state.model_mode = args.mode
     state.imgsz = args.imgsz
@@ -1602,13 +1701,18 @@ def main():
     cam_thread = threading.Thread(target=camera_inference_loop, daemon=True)
     cam_thread.start()
 
+    shelf_name = next((c["name"] for c in detected_cams if c["index"] == state.camera_source), f"Camera {state.camera_source}")
+    person_name = next((c["name"] for c in detected_cams if c["index"] == state.person_source), f"Camera {state.person_source}")
+
     server = ThreadedHTTPServer(('0.0.0.0', args.port), RequestHandler)
     print("=" * 65, flush=True)
-    print(f"  TAP TAKE GO - IRIUN / LAPTOP CAMERA AI SERVICE RUNNING", flush=True)
-    print(f"  Shelf Camera:      SRC {state.camera_source} (Iriun Webcam / Laptop)")
-    print(f"  Person Camera:     SRC {state.person_source} (dual_cam={state.dual_cam})")
-    print(f"  Inference Device:  {state.device} (CUDA: {torch.cuda.is_available()})")
-    print(f"  Live Video Stream: http://127.0.0.1:{args.port}/video_feed")
+    print(f"  TAP TAKE GO - CAMERA AI SERVICE RUNNING", flush=True)
+    if detected_cams:
+        print("  Detected Cameras:  " + ", ".join(f"[{c['index']}] {c['name']}" for c in detected_cams), flush=True)
+    print(f"  Shelf Camera:      SRC {state.camera_source} ({shelf_name})", flush=True)
+    print(f"  Person Camera:     SRC {state.person_source} ({person_name}) (dual_cam={state.dual_cam})", flush=True)
+    print(f"  Inference Device:  {state.device} (CUDA: {torch.cuda.is_available()})", flush=True)
+    print(f"  Live Video Stream: http://127.0.0.1:{args.port}/video_feed", flush=True)
     print("=" * 65, flush=True)
 
     try:

@@ -150,8 +150,10 @@ export default function AdminPortal() {
     recent_interactions: [],
     detections_count: 0,
     product_counts: {},
-    detections: []
+    detections: [],
+    available_cameras: []
   });
+  const aiFormSyncedRef = useRef(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [editingAiCustomerId, setEditingAiCustomerId] = useState(null);
   const [aiCustomerNameInput, setAiCustomerNameInput] = useState('');
@@ -589,8 +591,21 @@ export default function AdminPortal() {
           recent_interactions: res.stats?.recent_interactions || [],
           detections_count: res.stats?.detections_count || 0,
           product_counts: res.stats?.product_counts || {},
-          detections: res.stats?.detections || []
+          detections: res.stats?.detections || [],
+          available_cameras: Array.isArray(res.stats?.available_cameras)
+            ? res.stats.available_cameras
+            : []
         });
+        if (res.running && !aiFormSyncedRef.current) {
+          aiFormSyncedRef.current = true;
+          setAiConfigForm((prev) => ({
+            ...prev,
+            source: res.stats?.source ?? prev.source,
+            dual_cam: res.stats?.dual_cam ?? prev.dual_cam,
+            person_source: res.stats?.person_source ?? prev.person_source,
+            mode: res.stats?.model_mode || prev.mode
+          }));
+        }
       }
     } catch (e) {
       // silently handle

@@ -1,8 +1,8 @@
 param(
   [string]$PiWebUrl = "https://taptakego.tail9f43b5.ts.net",
   [int]$AiPort = 5001,
-  [int]$ShelfCam = 1,
-  [int]$PersonCam = 0,
+  [string]$ShelfCam = "auto",
+  [string]$PersonCam = "auto",
   [string]$DeviceKey = $env:TTG_DEVICE_API_KEY
 )
 

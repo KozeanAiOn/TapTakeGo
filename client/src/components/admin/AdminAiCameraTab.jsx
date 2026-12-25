@@ -78,6 +78,23 @@ export default function AdminAiCameraTab({
   const shelfFeedSrc = `${shelfBase}${shelfBase.includes('?') ? '&' : '?'}t=${streamKey}`;
   const personFeedSrc = `${personBase}${personBase.includes('?') ? '&' : '?'}t=${streamKey}`;
 
+  const detectedCameras = Array.isArray(aiState.available_cameras) ? aiState.available_cameras : [];
+  const cameraOptions =
+    detectedCameras.length > 0
+      ? detectedCameras.map((c) => ({ index: Number(c.index), label: `Cam ${c.index}: ${c.name}` }))
+      : [
+          { index: 0, label: 'Camera 0' },
+          { index: 1, label: 'Camera 1' },
+          { index: 2, label: 'Camera 2' },
+          { index: 3, label: 'Camera 3 (USB Webcam)' },
+          { index: 4, label: 'Camera 4' }
+        ];
+  const ensureOptionList = (selectedVal) => {
+    const num = Number(selectedVal);
+    if (Number.isNaN(num) || cameraOptions.some((o) => o.index === num)) return cameraOptions;
+    return [...cameraOptions, { index: num, label: `Camera ${num}` }];
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Control Bar */}
@@ -158,9 +175,11 @@ export default function AdminAiCameraTab({
               onChange={(e) => setAiConfigForm((p) => ({ ...p, source: Number(e.target.value) }))}
               className="bg-slate-800 border border-slate-700 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
             >
-              <option value={1}>Iriun Webcam #1 (Điện thoại 1)</option>
-              <option value={2}>Iriun Webcam #2 (Điện thoại 2)</option>
-              <option value={0}>Webcam Laptop</option>
+              {ensureOptionList(aiConfigForm.source).map((cam) => (
+                <option key={cam.index} value={cam.index}>
+                  {cam.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -172,9 +191,11 @@ export default function AdminAiCameraTab({
                 onChange={(e) => setAiConfigForm((p) => ({ ...p, person_source: Number(e.target.value) }))}
                 className="bg-slate-800 border border-amber-500/40 text-white px-2.5 py-1 rounded-xl text-xs font-bold focus:outline-none"
               >
-                <option value={0}>Webcam Laptop</option>
-                <option value={1}>Iriun Webcam #1 (Điện thoại 1)</option>
-                <option value={2}>Iriun Webcam #2 (Điện thoại 2)</option>
+                {ensureOptionList(aiConfigForm.person_source).map((cam) => (
+                  <option key={cam.index} value={cam.index}>
+                    {cam.label}
+                  </option>
+                ))}
               </select>
             </div>
           )}
