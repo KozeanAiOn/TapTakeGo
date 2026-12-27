@@ -128,7 +128,7 @@ const initialData = {
   physicalShelves: [
     {
       id: 'SHELF_01',
-      name: 'Kệ Hàng Số 1 (Gian Trưng Bày Chính)',
+      name: 'Kệ Hàng Số 1',
       description: 'Kệ 3 tầng x 3 ô (9 vị trí cảm biến cân)',
       rows: 3,
       cols: 3,
@@ -238,13 +238,19 @@ class Store {
           parsed.physicalShelves = [
             {
               id: 'SHELF_01',
-              name: 'Kệ Hàng Số 1 (Gian Trưng Bày Chính)',
+              name: 'Kệ Hàng Số 1',
               description: 'Kệ 3 tầng x 3 ô (9 vị trí cảm biến cân)',
               rows: 3,
               cols: 3,
               created_at: new Date('2026-11-01T00:00:00Z').toISOString()
             }
           ];
+        } else {
+          parsed.physicalShelves.forEach((ps) => {
+            if (typeof ps.name === 'string' && ps.name.includes('(Gian Trưng Bày Chính)')) {
+              ps.name = ps.name.replace(/\s*\(Gian Trưng Bày Chính\)\s*/i, '').trim() || 'Kệ Hàng Số 1';
+            }
+          });
         }
 
         // Ensure shelfSlots have shelf_id and slot_number (1 to 9)

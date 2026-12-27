@@ -151,6 +151,9 @@ def train_model(classes, epochs=60, imgsz=640, batch=16):
 
     shutil.copy2(trained_best, prod_path)
     shutil.copy2(trained_best, MODELS_DIR / "best.pt")
+    stale_onnx = MODELS_DIR / "products_best_fp16.onnx"
+    if stale_onnx.is_file():
+        stale_onnx.unlink(missing_ok=True)
     print(f"[TRAIN] HOAN TAT! Da cap nhat model nuoc ngot moi tai: {prod_path}")
     return prod_path
 

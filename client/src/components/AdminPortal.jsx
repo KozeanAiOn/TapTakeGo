@@ -76,7 +76,7 @@ export default function AdminPortal() {
 
   // Physical Shelves & 3x3 Slot Management State
   const [physicalShelves, setPhysicalShelves] = useState([
-    { id: 'SHELF_01', name: 'Kệ Hàng Số 1 (Gian Trưng Bày Chính)', rows: 3, cols: 3 }
+    { id: 'SHELF_01', name: 'Kệ Hàng Số 1', rows: 3, cols: 3 }
   ]);
   const [selectedShelfId, setSelectedShelfId] = useState('SHELF_01');
   const [slotModalData, setSlotModalData] = useState(null); // When not null, opens 3x3 slot config modal
@@ -88,6 +88,10 @@ export default function AdminPortal() {
 
   // Real-time Loadcell Telemetry & Browser Web Serial (USB ESP32) State
   const [sensorReadings, setSensorReadings] = useState({});
+  const [scaleAcks, setScaleAcks] = useState({});
+  const [calibModal, setCalibModal] = useState(null);
+  const [usbCalibGrams, setUsbCalibGrams] = useState('391');
+  const calibDialogRef = useRef(null);
   const [offlineAlerts, setOfflineAlerts] = useState([]);
   const [usbTargetSlotId, setUsbTargetSlotId] = useState('KH1_1');
   const [usbConnected, setUsbConnected] = useState(false);
@@ -223,6 +227,36 @@ export default function AdminPortal() {
         setSensorReadings((prev) => ({ ...prev, [telemetry.slot_id]: telemetry }));
       }
     };
+    const onScaleCommandAck = (ack) => {
+      if (!ack?.slot_id) return;
+      const slotKey = String(ack.slot_id).trim().toUpperCase();
+      setScaleAcks((prev) => ({ ...prev, [slotKey]: ack }));
+      if (ack.factor !== undefined && ack.factor !== null) {
+        setSensorReadings((prev) => ({
+          ...prev,
+          [slotKey]: {
+            ...(prev[slotKey] || { slot_id: slotKey, weight: ack.weight ?? 0, stable: true }),
+            factor: Number(ack.factor),
+            unit_weight: ack.unit_weight !== undefined ? Number(ack.unit_weight) : prev[slotKey]?.unit_weight,
+            updated_at: ack.received_at || new Date().toISOString()
+          }
+        }));
+      }
+      setCalibModal((prev) => {
+        if (!prev || prev.slotId !== slotKey) return prev;
+        return {
+          ...prev,
+          factorInput: ack.factor !== undefined && ack.factor !== null ? String(ack.factor) : prev.factorInput,
+          feedback: {
+            ok: Boolean(ack.ok),
+            acked: true,
+            via: 'mqtt',
+            factor: ack.factor,
+            message: ack.message || (ack.ok ? 'ESP32 đã xác nhận thực thi thành công!' : 'ESP32 báo lỗi khi hiệu chỉnh.')
+          }
+        };
+      });
+    };
     const onPaymentSuccess = () => { fetchOrders(); fetchCustomers(); };
     const onOrdersCleared = () => { fetchOrders(); fetchCustomers(); };
     const onGateEventsCleared = () => { fetchGateState(); };
@@ -263,6 +297,7 @@ export default function AdminPortal() {
 
     socket.on('shelf_updated', onShelfUpdated);
     socket.on('sensor_reading', onSensorReading);
+    socket.on('scale_command_ack', onScaleCommandAck);
     socket.on('payment_success', onPaymentSuccess);
     socket.on('orders_cleared', onOrdersCleared);
     socket.on('gate_events_cleared', onGateEventsCleared);
@@ -275,6 +310,7 @@ export default function AdminPortal() {
     return () => {
       socket.off('shelf_updated', onShelfUpdated);
       socket.off('sensor_reading', onSensorReading);
+      socket.off('scale_command_ack', onScaleCommandAck);
       socket.off('payment_success', onPaymentSuccess);
       socket.off('orders_cleared', onOrdersCleared);
       socket.off('gate_events_cleared', onGateEventsCleared);
@@ -316,6 +352,58 @@ export default function AdminPortal() {
   useEffect(() => {
     usbTargetSlotRef.current = (usbTargetSlotId || 'KH1_1').trim().toUpperCase() || 'KH1_1';
   }, [usbTargetSlotId]);
+
+  // Manage native <dialog> lifecycle + closedby="any" fallback for Remote Scale Calibration
+  useEffect(() => {
+    const dialog = calibDialogRef.current;
+    if (!dialog) return;
+
+    if (calibModal) {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [calibModal]);
+
+  useEffect(() => {
+    const dialog = calibDialogRef.current;
+    if (!dialog) return;
+
+    const handleNativeClose = () => {
+      dialog.returnValue = '';
+      setCalibModal(null);
+    };
+    dialog.addEventListener('close', handleNativeClose);
+
+    // Fallback for browsers without native <dialog closedby="any"> support (e.g. Safari)
+    let cleanupFallback = null;
+    if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+      const isOutside = (e) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      const onPointerDown = (e) => {
+        pressedOutside = isOutside(e);
+      };
+      const onPointerUp = (e) => {
+        if (pressedOutside && isOutside(e)) dialog.close();
+      };
+      dialog.addEventListener('pointerdown', onPointerDown);
+      dialog.addEventListener('pointerup', onPointerUp);
+      cleanupFallback = () => {
+        dialog.removeEventListener('pointerdown', onPointerDown);
+        dialog.removeEventListener('pointerup', onPointerUp);
+      };
+    }
+
+    return () => {
+      dialog.removeEventListener('close', handleNativeClose);
+      if (cleanupFallback) cleanupFallback();
+    };
+  }, []);
 
   useEffect(() => {
     if (showAddAccountModal) rfidCaptureTargetRef.current = 'add_account';
@@ -873,14 +961,169 @@ export default function AdminPortal() {
 
   const sendUsbCommand = async (cmd) => {
     const port = usbPortRef.current;
-    if (!port?.writable) return;
+    if (!port?.writable) return false;
     try {
       const writer = port.writable.getWriter();
       await writer.write(new TextEncoder().encode(`${cmd}\n`));
       writer.releaseLock();
       showNotice(`Đã gửi lệnh "${cmd}" xuống ESP32 qua USB!`);
+      return true;
     } catch (err) {
       setUsbError(`Không gửi được lệnh xuống ESP32: ${err.message}`);
+      return false;
+    }
+  };
+
+  const openScaleCalibModal = (slotId, slotObj = null) => {
+    const cleanSlotId = String(slotId || usbTargetSlotId || 'KH1_1').trim().toUpperCase() || 'KH1_1';
+    const matchedSlot = slotObj || shelves.find((s) => s.slot_id === cleanSlotId) || null;
+    const live = sensorReadings[cleanSlotId] || null;
+    const defaultGrams =
+      matchedSlot?.product?.weight_per_unit ||
+      matchedSlot?.expected_unit_weight ||
+      live?.unit_weight ||
+      391;
+    const productName = matchedSlot?.product?.name || '';
+    const slotLabel = matchedSlot
+      ? `Ô ${String(matchedSlot.slot_number || 1).padStart(2, '0')}${productName ? ` · ${productName}` : ''}`
+      : 'Cân vật lý độc lập';
+
+    setCalibModal({
+      slotId: cleanSlotId,
+      slotLabel,
+      productUnitWeight: matchedSlot?.product?.weight_per_unit || matchedSlot?.expected_unit_weight || null,
+      grams: String(Number(defaultGrams) || 391),
+      factorInput: live?.factor !== undefined && live?.factor !== null ? String(live.factor) : '',
+      syncUnitWeight: false,
+      sending: false,
+      feedback: scaleAcks[cleanSlotId]
+        ? {
+            ok: Boolean(scaleAcks[cleanSlotId].ok),
+            acked: true,
+            via: 'mqtt',
+            factor: scaleAcks[cleanSlotId].factor,
+            message: `Phản hồi gần nhất: ${scaleAcks[cleanSlotId].message || scaleAcks[cleanSlotId].command || 'OK'}`
+          }
+        : null
+    });
+  };
+
+  const handleRemoteScaleCommand = async (action, overrides = {}) => {
+    if (!calibModal) return;
+    const slotId = calibModal.slotId;
+    const gramsVal = Number(overrides.grams !== undefined ? overrides.grams : calibModal.grams);
+    const factorVal = Number(overrides.factor !== undefined ? overrides.factor : calibModal.factorInput);
+    const syncUnit = overrides.syncUnitWeight !== undefined ? overrides.syncUnitWeight : calibModal.syncUnitWeight;
+
+    let rawCmd = '';
+    const body = { action };
+    if (action === 'tare') {
+      rawCmd = 't';
+    } else if (action === 'calibrate') {
+      if (!Number.isFinite(gramsVal) || gramsVal <= 0 || gramsVal > 50000) {
+        setCalibModal((prev) => prev ? {
+          ...prev,
+          feedback: { ok: false, message: 'Vui lòng nhập khối lượng vật mẫu hợp lệ (lớn hơn 0g)!' }
+        } : prev);
+        return;
+      }
+      rawCmd = `c ${Number(gramsVal.toFixed(2))}`;
+      body.grams = gramsVal;
+      body.sync_unit_weight = Boolean(syncUnit);
+    } else if (action === 'set_factor') {
+      if (!Number.isFinite(factorVal) || Math.abs(factorVal) < 50 || Math.abs(factorVal) > 100000) {
+        setCalibModal((prev) => prev ? {
+          ...prev,
+          feedback: { ok: false, message: 'Hệ số hiệu chuẩn phải có trị tuyệt đối từ 50 đến 100.000!' }
+        } : prev);
+        return;
+      }
+      rawCmd = `cal ${Number(factorVal.toFixed(2))}`;
+      body.factor = factorVal;
+    } else if (action === 'reset') {
+      if (!window.confirm(`Đặt lại hệ số cân ${slotId} về mặc định 420.0?`)) return;
+      rawCmd = 'r';
+    } else if (action === 'info') {
+      rawCmd = 'i';
+    }
+
+    setCalibModal((prev) => prev ? { ...prev, sending: true, feedback: null } : prev);
+    const usbMatchesSlot = usbConnected && usbTargetSlotRef.current === slotId;
+
+    try {
+      const res = await apiFetch(`/shelves/${encodeURIComponent(slotId)}/command`, {
+        method: 'POST',
+        body: JSON.stringify(body)
+      });
+
+      if (res?.acked) {
+        showNotice(res.message || `Cân ${slotId} đã thực thi "${rawCmd}" thành công!`);
+        setCalibModal((prev) => prev ? {
+          ...prev,
+          sending: false,
+          factorInput: res.ack?.factor !== undefined && res.ack?.factor !== null ? String(res.ack.factor) : prev.factorInput,
+          feedback: {
+            ok: Boolean(res.success),
+            acked: true,
+            via: 'mqtt',
+            factor: res.ack?.factor,
+            message: res.message || `ESP32 đã xác nhận lệnh "${rawCmd}"!`
+          }
+        } : prev);
+        fetchShelves();
+        return;
+      }
+
+      // MQTT published but ESP32 did not ACK -> fallback to USB Serial if plugged in for this slot
+      if (usbMatchesSlot && rawCmd) {
+        const usbOk = await sendUsbCommand(rawCmd);
+        setCalibModal((prev) => prev ? {
+          ...prev,
+          sending: false,
+          feedback: {
+            ok: usbOk,
+            acked: usbOk,
+            via: 'usb',
+            message: usbOk
+              ? `Đã gửi lệnh "${rawCmd}" trực tiếp qua cáp USB Serial tới ${slotId}! Quan sát số cân thực tế ở trên.`
+              : 'Không gửi được qua MQTT lẫn USB Serial.'
+          }
+        } : prev);
+        return;
+      }
+
+      setCalibModal((prev) => prev ? {
+        ...prev,
+        sending: false,
+        feedback: {
+          ok: Boolean(res?.sent),
+          acked: false,
+          via: 'mqtt',
+          message: res?.message || `Đã gửi lệnh "${rawCmd}" qua MQTT tới ${slotId}, nhưng chưa nhận phản hồi từ ESP32.`
+        }
+      } : prev);
+    } catch (err) {
+      if (usbMatchesSlot && rawCmd) {
+        const usbOk = await sendUsbCommand(rawCmd);
+        setCalibModal((prev) => prev ? {
+          ...prev,
+          sending: false,
+          feedback: {
+            ok: usbOk,
+            acked: usbOk,
+            via: 'usb',
+            message: usbOk
+              ? `Đã gửi lệnh "${rawCmd}" trực tiếp qua cáp USB Serial tới ${slotId}!`
+              : err.message
+          }
+        } : prev);
+        return;
+      }
+      setCalibModal((prev) => prev ? {
+        ...prev,
+        sending: false,
+        feedback: { ok: false, acked: false, message: err.message || 'Lỗi gửi lệnh xuống cân!' }
+      } : prev);
     }
   };
 
@@ -937,11 +1180,13 @@ export default function AdminPortal() {
 
             const isStable = parsed.stable === undefined ? true : Boolean(parsed.stable);
             const pcsVal = parsed.pcs !== undefined ? Number(parsed.pcs) : null;
+            const factorVal = parsed.factor !== undefined && Number.isFinite(Number(parsed.factor)) ? Number(parsed.factor) : undefined;
+            const unitWeightVal = parsed.unit_weight !== undefined && Number.isFinite(Number(parsed.unit_weight)) ? Number(parsed.unit_weight) : undefined;
             const targetSlot = (parsed.slot_id && typeof parsed.slot_id === 'string' && parsed.slot_id.trim())
               ? parsed.slot_id.trim().toUpperCase()
               : usbTargetSlotRef.current;
 
-            setUsbLastLog({ slot_id: targetSlot, weight: weightVal, pcs: pcsVal, stable: isStable });
+            setUsbLastLog({ slot_id: targetSlot, weight: weightVal, pcs: pcsVal, stable: isStable, factor: factorVal });
 
             // Cap nhat UI ngay lap tuc khong can cho phan hoi mang
             const roundedWeight = Math.max(0, Math.round(weightVal * 10) / 10);
@@ -949,10 +1194,13 @@ export default function AdminPortal() {
             setSensorReadings((prev) => ({
               ...prev,
               [targetSlot]: {
+                ...(prev[targetSlot] || {}),
                 slot_id: targetSlot,
                 weight: roundedWeight,
                 pcs: pcsVal,
                 stable: isStable,
+                factor: factorVal !== undefined ? factorVal : prev[targetSlot]?.factor,
+                unit_weight: unitWeightVal !== undefined ? unitWeightVal : prev[targetSlot]?.unit_weight,
                 updated_at: nowIso
               }
             }));
@@ -985,7 +1233,9 @@ export default function AdminPortal() {
                 slot_id: targetSlot,
                 weight: weightVal,
                 pcs: pcsVal,
-                stable: isStable
+                stable: isStable,
+                ...(factorVal !== undefined ? { factor: factorVal } : {}),
+                ...(unitWeightVal !== undefined ? { unit_weight: unitWeightVal } : {})
               };
 
               if (socket.connected) {
@@ -1587,7 +1837,7 @@ export default function AdminPortal() {
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
                     }`}
                   >
-                    <span>🏢 {ps.name}</span>
+                    <span>🏢 {String(ps.name || 'Kệ Hàng Số 1').replace(/\s*\(Gian Trưng Bày Chính\)\s*/i, '').trim()}</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
                         isSelected ? 'bg-blue-700/80 text-blue-100' : 'bg-slate-200 text-slate-600'
@@ -1630,22 +1880,22 @@ export default function AdminPortal() {
             </div>
           </div>
 
-          {/* 2. HARDWARE SCALE TELEMETRY BAR (ESP32 USB SERIAL & WIFI) */}
+          {/* 2. HARDWARE SCALE TELEMETRY BAR (ESP32 USB SERIAL & WIFI MQTT) */}
           <div className="bg-white px-5 py-3.5 rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex items-center gap-3 flex-wrap">
-                <div className={`w-2.5 h-2.5 rounded-full ${usbConnected ? 'bg-emerald-500 animate-ping' : 'bg-slate-300'}`} />
-                <div className="text-xs font-bold text-slate-900 flex items-center gap-2">
-                  <span>Cân USB (ESP32 + HX711)</span>
+                <div className={`w-2.5 h-2.5 rounded-full ${usbConnected ? 'bg-emerald-500 animate-ping' : Object.keys(sensorReadings).length > 0 ? 'bg-blue-500' : 'bg-slate-300'}`} />
+                <div className="text-xs font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                  <span>Cân ESP32 + HX711 (Wi-Fi MQTT & USB)</span>
                   {usbConnected && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-100 text-emerald-700 border border-emerald-200">
-                      115200 baud
+                      USB 115200 baud
                     </span>
                   )}
                 </div>
               </div>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <label className="text-[11px] font-bold text-slate-600">Đẩy vào ô:</label>
+              <label className="text-[11px] font-bold text-slate-600">Mã cân:</label>
               <input
                 type="text"
                 value={usbTargetSlotId}
@@ -1654,6 +1904,14 @@ export default function AdminPortal() {
                 placeholder="KH1_1"
                 className="w-24 px-2.5 py-1.5 text-xs font-mono font-black uppercase rounded-xl border border-slate-300 bg-slate-50 text-blue-700 disabled:opacity-60"
               />
+              <button
+                type="button"
+                onClick={() => openScaleCalibModal(usbTargetSlotId)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-amber-500 hover:bg-amber-600 text-white"
+                title="Hiệu chỉnh cân từ xa (Tare 0g / c xx / cal) qua Wi-Fi MQTT hoặc USB"
+              >
+                <Sliders className="w-3.5 h-3.5" /> Hiệu chỉnh cân (c xx)
+              </button>
               <button
                 type="button"
                 onClick={connectUsbScale}
@@ -1668,14 +1926,40 @@ export default function AdminPortal() {
                 {usbConnecting ? 'Đang mở cổng...' : usbConnected ? 'Ngắt Cân USB' : 'Kết Nối Cân USB'}
               </button>
               {usbConnected && (
-                <button
-                  type="button"
-                  onClick={() => sendUsbCommand('t')}
-                  className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition"
-                  title="Gửi lệnh Tare (về 0g) xuống ESP32"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> Tare 0g
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => sendUsbCommand('t')}
+                    className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold transition"
+                    title="Gửi lệnh Tare (về 0g) xuống ESP32 qua USB"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Tare 0g
+                  </button>
+                  <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-0.5 pl-2">
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="1"
+                      value={usbCalibGrams}
+                      onChange={(e) => setUsbCalibGrams(e.target.value)}
+                      placeholder="391"
+                      aria-label="Khối lượng vật mẫu USB (gram)"
+                      className="w-16 text-xs font-mono font-bold bg-transparent text-slate-800 focus:outline-none"
+                    />
+                    <span className="text-[10px] font-bold text-slate-400 pr-1">g</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const g = Number(usbCalibGrams);
+                        if (Number.isFinite(g) && g > 0) sendUsbCommand(`c ${g}`);
+                      }}
+                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition"
+                      title="Gửi lệnh c <gram> qua USB Serial"
+                    >
+                      c {usbCalibGrams || 'xx'}
+                    </button>
+                  </div>
+                </>
               )}
               {usbLastLog && (
                 <span className="px-2.5 py-1 bg-slate-900 text-emerald-300 rounded-xl text-[11px] font-mono font-bold">
@@ -1715,7 +1999,7 @@ export default function AdminPortal() {
                         {currentShelf.id}
                       </span>
                       <h2 className="text-xl font-black text-white flex items-center gap-2">
-                        {currentShelf.name} — MA TRẬN 3x3 CẢM BIẾN CÂN
+                        {String(currentShelf.name || 'Kệ Hàng Số 1').replace(/\s*\(Gian Trưng Bày Chính\)\s*/i, '').trim()}
                       </h2>
                     </div>
                   </div>
@@ -1904,6 +2188,15 @@ export default function AdminPortal() {
 
                             <div className="flex items-center gap-1">
                               <button
+                                type="button"
+                                onClick={() => openScaleCalibModal(slot.slot_id, slot)}
+                                className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold transition border border-amber-200 flex items-center gap-1"
+                                title="Hiệu chỉnh cân Loadcell (Trừ bì 0g / c xx) từ xa qua Wi-Fi"
+                              >
+                                <Sliders className="w-3.5 h-3.5" /> Hiệu chỉnh
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openSlotConfigModal(slotNum, slot)}
                                 className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold transition border border-blue-200 flex items-center gap-1"
                                 title="Cấu hình lại chiếc cân này (sản phẩm, khối lượng chuẩn, mã Node)"
@@ -1911,6 +2204,7 @@ export default function AdminPortal() {
                                 <Edit3 className="w-3.5 h-3.5" /> Sửa
                               </button>
                               <button
+                                type="button"
                                 onClick={() => handleClearSlot(selectedShelfId, slotNum, slot.slot_id)}
                                 className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
                                 title="Giải phóng / Gỡ cân khỏi ô này"
@@ -1965,16 +2259,31 @@ export default function AdminPortal() {
                           </p>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openSlotConfigModal(slotNum, null);
-                          }}
-                          className="px-4 py-2 bg-white hover:bg-blue-600 text-blue-700 hover:text-white rounded-xl text-xs font-bold border border-blue-300 shadow-sm transition flex items-center gap-1.5 mt-1"
-                        >
-                          <Plus className="w-4 h-4" /> Gắn Cân {standardSlotId}
-                        </button>
+                        <div className="flex items-center gap-2 mt-1">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSlotConfigModal(slotNum, null);
+                            }}
+                            className="px-4 py-2 bg-white hover:bg-blue-600 text-blue-700 hover:text-white rounded-xl text-xs font-bold border border-blue-300 shadow-sm transition flex items-center gap-1.5"
+                          >
+                            <Plus className="w-4 h-4" /> Gắn Cân {standardSlotId}
+                          </button>
+                          {unconfiguredLive && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openScaleCalibModal(standardSlotId, null);
+                              }}
+                              className="px-3 py-2 bg-amber-50 hover:bg-amber-500 text-amber-800 hover:text-white rounded-xl text-xs font-bold border border-amber-300 shadow-sm transition flex items-center gap-1"
+                              title="Hiệu chỉnh cân từ xa"
+                            >
+                              <Sliders className="w-3.5 h-3.5" /> Hiệu chỉnh
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -2764,7 +3073,20 @@ export default function AdminPortal() {
               </div>
 
               {/* Hiệu Chuẩn Khối Lượng Tịnh & Tải Trọng Đang Đo */}
-              <div className="grid grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                    Thông số cân nặng
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openScaleCalibModal(slotModalData.slot_id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[11px] font-bold transition"
+                  >
+                    <Sliders className="w-3 h-3" /> Hiệu chỉnh cân ESP32 (t / c xx)
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-[11px] font-bold text-slate-700 block mb-1">
                     Khối lượng chuẩn 1 món (g) *
@@ -2823,6 +3145,7 @@ export default function AdminPortal() {
                   <span className="text-[10px] text-slate-400 block mt-0.5">
                     Vật đang đặt trên cân thực tế
                   </span>
+                </div>
                 </div>
               </div>
 
@@ -3234,6 +3557,301 @@ export default function AdminPortal() {
           </div>
         </div>
       )}
+
+      {/* NATIVE <dialog>: REMOTE ESP32 SCALE CALIBRATION (Wi-Fi MQTT + USB Serial) */}
+      <dialog
+        ref={calibDialogRef}
+        aria-labelledby="scale-calib-dialog-title"
+        closedby="any"
+        className="w-full max-w-lg rounded-3xl p-0 border border-slate-200 bg-white text-slate-900 shadow-2xl overflow-hidden m-auto"
+      >
+        {calibModal && (() => {
+          const live = sensorReadings[calibModal.slotId] || null;
+          const liveAgeSec = live?.updated_at
+            ? Math.max(0, Math.round((Date.now() - new Date(live.updated_at).getTime()) / 1000))
+            : null;
+          const isOnline = liveAgeSec !== null && liveAgeSec <= 15;
+          const isUsbActiveForSlot = usbConnected && usbTargetSlotRef.current === calibModal.slotId;
+          const presetWeights = Array.from(
+            new Set(
+              [
+                calibModal.productUnitWeight ? Number(calibModal.productUnitWeight) : null,
+                48,
+                330,
+                355,
+                391,
+                500
+              ].filter((v) => Number.isFinite(v) && v > 0)
+            )
+          ).sort((a, b) => a - b);
+
+          return (
+            <div className="flex flex-col max-h-[90vh]">
+              {/* Dialog Header */}
+              <div className="px-6 py-4 bg-slate-900 text-white flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-400/30 font-mono text-[11px] font-black">
+                      {calibModal.slotId}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      isOnline
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30'
+                        : 'bg-slate-700 text-slate-300 border-slate-600'
+                    }`}>
+                      <Wifi className="w-3 h-3" />
+                      {isOnline ? 'Wi-Fi MQTT Online' : 'Chưa thấy tín hiệu cân'}
+                    </span>
+                    {isUsbActiveForSlot && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-200 border border-blue-400/30">
+                        <Cpu className="w-3 h-3" /> USB sẵn sàng
+                      </span>
+                    )}
+                  </div>
+                  <h1 id="scale-calib-dialog-title" className="text-base font-extrabold tracking-tight mt-1.5">
+                    Hiệu chỉnh cân từ xa (t / c xx)
+                  </h1>
+                  <p className="text-xs text-slate-400 truncate">{calibModal.slotLabel}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => calibDialogRef.current?.close()}
+                  aria-label="Đóng cửa sổ hiệu chỉnh cân"
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 transition shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Dialog Body */}
+              <div className="p-6 space-y-4 overflow-y-auto">
+                {/* Live Telemetry Strip */}
+                <div className="rounded-2xl bg-slate-950 text-white p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Cân đang đo thực tế
+                    </div>
+                    <div className="flex items-baseline gap-2 mt-0.5">
+                      <span className="text-3xl font-mono font-black tabular-nums text-emerald-400">
+                        {live ? `${Number(live.weight).toFixed(1)} g` : '-- g'}
+                      </span>
+                      {live && (
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          live.stable
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}>
+                          {live.stable ? '● Ổn định' : '⏳ Đang cân...'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-right">
+                    <div className="text-[10px] font-semibold text-slate-400 uppercase">Hệ số (calFactor)</div>
+                    <div className="font-mono text-sm font-black text-sky-300 tabular-nums mt-0.5">
+                      {live?.factor !== undefined && live?.factor !== null ? Number(live.factor).toFixed(2) : 'Chưa đọc'}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={calibModal.sending}
+                      onClick={() => handleRemoteScaleCommand('info')}
+                      className="mt-1 text-[10px] font-bold text-slate-300 hover:text-white underline disabled:opacity-50"
+                    >
+                      Đọc thông số (i)
+                    </button>
+                  </div>
+                </div>
+
+                {/* Step 1: Tare 0g */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900">
+                      Bước 1 · Trừ bì về 0g <code className="px-1.5 py-0.5 bg-slate-200 rounded text-[11px]">t</code>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Bỏ hết hàng ra khỏi mặt cân rồi bấm nút bên cạnh để đưa mốc 0g về chuẩn.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={calibModal.sending}
+                    onClick={() => handleRemoteScaleCommand('tare')}
+                    className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Trừ bì 0g
+                  </button>
+                </div>
+
+                {/* Step 2: Calibrate with known weight (c xx) */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleRemoteScaleCommand('calibrate');
+                  }}
+                  className="rounded-2xl border border-blue-200 bg-blue-50/40 p-4 space-y-3"
+                >
+                  <div>
+                    <div className="text-xs font-extrabold text-slate-900">
+                      Bước 2 · Hiệu chỉnh bằng vật mẫu <code className="px-1.5 py-0.5 bg-blue-100 text-blue-800 rounded text-[11px]">c xx</code>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Đặt 1 vật có khối lượng chuẩn lên cân, chờ số ngừng nhảy rồi nhập số gram thực tế:
+                    </p>
+                  </div>
+
+                  {/* Quick weight presets */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] font-semibold text-slate-500 mr-0.5">Chọn nhanh:</span>
+                    {presetWeights.map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => setCalibModal((prev) => prev ? { ...prev, grams: String(w) } : prev)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border transition ${
+                          Number(calibModal.grams) === w
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:text-blue-700'
+                        }`}
+                      >
+                        {w}g
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label htmlFor="calib-grams-input" className="sr-only">
+                      Khối lượng vật mẫu thực tế (gram)
+                    </label>
+                    <div className="relative flex-1">
+                      <input
+                        id="calib-grams-input"
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        max="50000"
+                        required
+                        autoFocus
+                        value={calibModal.grams}
+                        onChange={(e) => setCalibModal((prev) => prev ? { ...prev, grams: e.target.value } : prev)}
+                        placeholder="VD: 391"
+                        className="w-full px-3.5 py-2.5 pr-12 rounded-xl border border-blue-300 bg-white font-mono text-sm font-black text-slate-900 focus:outline-none focus:border-blue-600"
+                      />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
+                        gram
+                      </span>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={calibModal.sending}
+                      className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      {calibModal.sending ? 'Đang gửi...' : `Hiệu chỉnh (c ${calibModal.grams || 'xx'})`}
+                    </button>
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(calibModal.syncUnitWeight)}
+                      onChange={(e) => setCalibModal((prev) => prev ? { ...prev, syncUnitWeight: e.target.checked } : prev)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    Đồng thời cập nhật khối lượng chuẩn 1 món trên web bằng {calibModal.grams || '...'}g
+                  </label>
+                </form>
+
+                {/* Live Feedback / ESP32 ACK Banner */}
+                {calibModal.feedback && (
+                  <div
+                    role="status"
+                    className={`rounded-2xl px-4 py-3 text-xs font-semibold border flex items-start gap-2.5 ${
+                      calibModal.feedback.ok && calibModal.feedback.acked
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : calibModal.feedback.ok
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {calibModal.feedback.ok && calibModal.feedback.acked ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    )}
+                    <div className="space-y-0.5">
+                      <div>{calibModal.feedback.message}</div>
+                      {calibModal.feedback.factor !== undefined && calibModal.feedback.factor !== null && (
+                        <div className="font-mono text-[11px] opacity-90">
+                          Hệ số mới lưu trên EEPROM ESP32: <strong>{Number(calibModal.feedback.factor).toFixed(2)}</strong>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Advanced Settings (Direct Factor / Reset) */}
+                <details className="rounded-2xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+                  <summary className="text-xs font-bold text-slate-700 cursor-pointer select-none">
+                    Nâng cao (Nhập trực tiếp hệ số cal / Reset mặc định r)
+                  </summary>
+                  <div className="mt-3 pt-3 border-t border-slate-200 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="calib-factor-input" className="text-[11px] font-bold text-slate-600 shrink-0">
+                        Hệ số <code className="px-1 bg-slate-200 rounded">cal</code>:
+                      </label>
+                      <input
+                        id="calib-factor-input"
+                        type="number"
+                        step="0.01"
+                        value={calibModal.factorInput}
+                        onChange={(e) => setCalibModal((prev) => prev ? { ...prev, factorInput: e.target.value } : prev)}
+                        placeholder="VD: 420.5"
+                        className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={calibModal.sending}
+                        onClick={() => handleRemoteScaleCommand('set_factor')}
+                        className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold transition disabled:opacity-50"
+                      >
+                        Áp dụng
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-slate-500">
+                        Khôi phục hệ số gốc 420.0 về mặc định <code className="px-1 bg-slate-200 rounded">r</code>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={calibModal.sending}
+                        onClick={() => handleRemoteScaleCommand('reset')}
+                        className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition disabled:opacity-50"
+                      >
+                        Reset mặc định (r)
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              {/* Dialog Footer */}
+              <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  Mọi hệ số được lưu trực tiếp vào bộ nhớ ESP32 (mất điện không mất).
+                </span>
+                <button
+                  type="button"
+                  onClick={() => calibDialogRef.current?.close()}
+                  className="px-4 py-1.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold transition"
+                >
+                  Đóng
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+      </dialog>
 
     </div>
   );

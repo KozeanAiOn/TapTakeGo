@@ -5,13 +5,26 @@ import {
   handleWeightChange,
   handleAbsoluteWeightReading,
   handleCustomerEntry,
-  registerMQTTPublisher
+  registerMQTTPublisher,
+  emitRealtime
 } from './cartService.js';
 import { processScan } from './gateService.js';
 
 let aedesInstance = null;
 let brokerServer = null;
 let clientInstance = null;
+const lastScaleAcks = new Map();
+const pendingAckWaiters = new Map();
+
+function resolveAckWaiters(slotId, ackPayload) {
+  const waiters = pendingAckWaiters.get(slotId);
+  if (!waiters || waiters.length === 0) return;
+  pendingAckWaiters.delete(slotId);
+  for (const w of waiters) {
+    clearTimeout(w.timer);
+    w.resolve(ackPayload);
+  }
+}
 
 export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883) {
   // Step 1: Attempt to start embedded Aedes broker if port 1883 is free
@@ -54,6 +67,9 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
       clientInstance.subscribe('store/sensor/weight', (err) => {
         if (!err) console.log(' Subscribed to topic: store/sensor/weight');
       });
+      clientInstance.subscribe('store/sensor/ack', (err) => {
+        if (!err) console.log(' Subscribed to topic: store/sensor/ack');
+      });
       clientInstance.subscribe('store/gate/entry', (err) => {
         if (!err) console.log(' Subscribed to topic: store/gate/entry');
       });
@@ -78,13 +94,15 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
         console.log(`📥 [MQTT Message] Topic [${topic}]:`, payload);
 
         if (topic === 'store/sensor/weight') {
-          // Support both absolute live weight { slot_id, weight, pcs, stable, event_id, offline, resync }
+          // Support both absolute live weight { slot_id, weight, pcs, factor, unit_weight, stable, event_id, offline, resync }
           // and delta variation { slot_id, weight_change, event_id }
           const {
             slot_id,
             weight,
             grams,
             pcs,
+            factor,
+            unit_weight,
             stable,
             weight_change,
             user_id,
@@ -102,6 +120,8 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
               slotId: slot_id,
               weight: liveWeight,
               pcs,
+              factor,
+              unitWeight: unit_weight,
               stable,
               userId: user_id || card_id || null,
               autoCart: auto_cart !== false,
@@ -114,6 +134,18 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
             await handleWeightChange(slot_id, Number(weight_change), user_id || card_id || null, {
               eventId: eventId ?? event_id ?? null
             });
+          }
+        } else if (topic === 'store/sensor/ack') {
+          const cleanSlotId = String(payload.slot_id || '').trim().toUpperCase();
+          if (cleanSlotId) {
+            const ackRecord = {
+              ...payload,
+              slot_id: cleanSlotId,
+              received_at: new Date().toISOString()
+            };
+            lastScaleAcks.set(cleanSlotId, ackRecord);
+            resolveAckWaiters(cleanSlotId, ackRecord);
+            emitRealtime('scale_command_ack', ackRecord);
           }
         } else if (topic === 'store/gate/entry' || topic === 'store/gate/exit' || topic === 'store/gate/rfid') {
           // Hardware RFID scanner sends: { "uid": "4F BC 4B 41" } or { "rfid_card_id": "..." }
@@ -143,7 +175,77 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
 }
 
 export function publishMQTT(topic, payload) {
+  const message = typeof payload === 'string' ? payload : JSON.stringify(payload);
   if (clientInstance && clientInstance.connected) {
-    clientInstance.publish(topic, JSON.stringify(payload));
+    clientInstance.publish(topic, message);
+    return true;
   }
+  if (aedesInstance) {
+    try {
+      aedesInstance.publish({
+        cmd: 'publish',
+        qos: 0,
+        dup: false,
+        retain: false,
+        topic,
+        payload: Buffer.from(message, 'utf8')
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function getLastScaleAck(slotId) {
+  const clean = String(slotId || '').trim().toUpperCase();
+  return clean ? (lastScaleAcks.get(clean) || null) : null;
+}
+
+export function sendScaleCommandViaMQTT(slotId, commandStr, { timeoutMs = 2000 } = {}) {
+  const cleanSlotId = String(slotId || '').trim().toUpperCase();
+  const cleanCmd = String(commandStr || '').trim();
+  const topic = `store/sensor/cmd/${cleanSlotId}`;
+
+  if (!cleanSlotId || !cleanCmd) {
+    return Promise.resolve({ sent: false, acked: false, ack: null, topic, error: 'Thiếu slot_id hoặc lệnh điều khiển' });
+  }
+
+  const sent = publishMQTT(topic, { cmd: cleanCmd });
+  if (!sent) {
+    return Promise.resolve({
+      sent: false,
+      acked: false,
+      ack: null,
+      topic,
+      error: 'MQTT Broker chưa sẵn sàng trên máy chủ'
+    });
+  }
+
+  // Broadcast to ALL doesn't await a single slot ACK
+  if (cleanSlotId === 'ALL' || timeoutMs <= 0) {
+    return Promise.resolve({ sent: true, acked: false, ack: null, topic });
+  }
+
+  return new Promise((resolve) => {
+    const entry = {
+      resolve: (ack) => resolve({ sent: true, acked: true, ack, topic }),
+      timer: null
+    };
+    entry.timer = setTimeout(() => {
+      const list = pendingAckWaiters.get(cleanSlotId);
+      if (list) {
+        const idx = list.indexOf(entry);
+        if (idx !== -1) list.splice(idx, 1);
+        if (list.length === 0) pendingAckWaiters.delete(cleanSlotId);
+      }
+      resolve({ sent: true, acked: false, ack: null, topic });
+    }, timeoutMs);
+
+    if (!pendingAckWaiters.has(cleanSlotId)) {
+      pendingAckWaiters.set(cleanSlotId, []);
+    }
+    pendingAckWaiters.get(cleanSlotId).push(entry);
+  });
 }

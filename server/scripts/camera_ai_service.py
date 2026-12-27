@@ -7,6 +7,7 @@ import argparse
 import json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,6 +15,9 @@ import sys
 import threading
 import time
 import unicodedata
+
+# Prevent OpenCV Windows Media Foundation (CAP_MSMF) from stalling 10-30s on camera open
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
 try:
     import cv2
@@ -79,8 +83,10 @@ else:
 class AIState:
     def __init__(self):
         self.lock = threading.Lock()
-        self.frame_cond = threading.Condition(self.lock)
-        self.person_frame_cond = threading.Condition(self.lock)
+        self.shelf_frame_lock = threading.Lock()
+        self.person_frame_lock = threading.Lock()
+        self.frame_cond = threading.Condition(self.shelf_frame_lock)
+        self.person_frame_cond = threading.Condition(self.person_frame_lock)
         self.running = True
         self.camera_source = 2  # Resolved index for Shelf / Products
         self.source_profile = "iriun"  # "iriun" | "usb"
@@ -88,13 +94,15 @@ class AIState:
         self.person_source = 3  # Resolved index for Customer Re-ID
         self.person_profile = "usb"  # "iriun" | "usb"
         self.model_mode = "both"  # "both", "products", "person"
-        self.conf_threshold = 0.35
+        self.conf_threshold = 0.30
         self.imgsz = 640
         self.product_imgsz = 640
         self.fps = 0.0
         self.person_fps = 0.0
+        self.ai_prod_fps = 0.0
+        self.ai_person_fps = 0.0
         self.resolution = (1280, 720)
-        self.person_resolution = (640, 480)
+        self.person_resolution = (1280, 720)
         self.mirror = False
         self.shelf_mirror = False
         self.shelf_flip_v = False
@@ -280,20 +288,28 @@ def _bbox_iou(box_a, box_b):
 
 
 def has_person_core(kp, bw, bh):
-    """Require visible shoulders/torso (or shoulder + head/hip) so an isolated arm/hand never mints a fake ID."""
-    if bw < 40 or bh < 75:
+    """Accept visible torso/shoulders OR a clear close-up face/head; reject isolated arms/hands."""
+    if bw < 40 or bh < 70:
         return False
     if kp is None or len(kp) < 13:
         return True
-    l_sh, r_sh = float(kp[5][2]), float(kp[6][2])
     nose, l_eye, r_eye = float(kp[0][2]), float(kp[1][2]), float(kp[2][2])
+    l_ear, r_ear = float(kp[3][2]), float(kp[4][2])
+    l_sh, r_sh = float(kp[5][2]), float(kp[6][2])
     l_hip, r_hip = float(kp[11][2]), float(kp[12][2])
-    both_shoulders = (l_sh >= 0.40 and r_sh >= 0.40)
+    both_shoulders = (l_sh >= 0.35 and r_sh >= 0.35)
     shoulder_plus_anchor = (
-        (l_sh >= 0.45 or r_sh >= 0.45)
+        (l_sh >= 0.40 or r_sh >= 0.40)
         and (nose >= 0.35 or l_eye >= 0.35 or r_eye >= 0.35 or l_hip >= 0.35 or r_hip >= 0.35)
     )
-    return bool(both_shoulders or shoulder_plus_anchor)
+    # Close-up customer face/head (shoulders clipped below camera edge): an isolated arm never has nose + eyes
+    face_core = sum(1 for v in (nose, l_eye, r_eye) if v >= 0.45)
+    face_any = sum(1 for v in (nose, l_eye, r_eye, l_ear, r_ear) if v >= 0.40)
+    clear_head_face = (
+        (face_core >= 2 or (nose >= 0.50 and face_any >= 2))
+        and bw >= 55 and bh >= 75
+    )
+    return bool(both_shoulders or shoulder_plus_anchor or clear_head_face)
 
 
 def extract_fused_appearance(frame, box, reid_vec, keypoints=None):
@@ -330,32 +346,112 @@ def extract_fused_appearance(frame, box, reid_vec, keypoints=None):
 
     crop = frame[ty1:ty2, tx1:tx2]
     if crop.size == 0 or crop.shape[0] < 8 or crop.shape[1] < 8:
-        return base_vec
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    h_hs = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256]).flatten()
-    h_v = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
-    hsv_vec = reid_normalize(np.concatenate([h_hs, 0.5 * h_v]).astype(np.float32))
-    if hsv_vec is None:
-        return base_vec
+        # Fallback to full person box (e.g. close-up head/face with shoulders clipped at bottom edge)
+        fx1, fy1 = max(0, x1), max(0, y1)
+        fx2, fy2 = min(frame.shape[1], x2), min(frame.shape[0], y2)
+        crop = frame[fy1:fy2, fx1:fx2]
+    if crop.size == 0 or crop.shape[0] < 4 or crop.shape[1] < 4:
+        hsv_vec = np.zeros(152, dtype=np.float32)
+    else:
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        h_hs = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256]).flatten()
+        h_v = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
+        hsv_vec = reid_normalize(np.concatenate([h_hs, 0.5 * h_v]).astype(np.float32))
+        if hsv_vec is None:
+            hsv_vec = np.zeros(152, dtype=np.float32)
     return reid_normalize(np.concatenate([0.50 * base_vec, 0.86 * hsv_vec]))
+
+
+class LatestSlot:
+    """Thread-safe 1-slot mailbox that always keeps only the newest frame/job (zero queue lag)."""
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._item = None
+        self._seq = 0
+
+    def put(self, item):
+        with self._cond:
+            self._item = item
+            self._seq += 1
+            self._cond.notify()
+
+    def take(self, last_seq, timeout=0.05):
+        with self._cond:
+            if self._seq == last_seq:
+                self._cond.wait(timeout=timeout)
+            if self._seq == last_seq or self._item is None:
+                return None, last_seq
+            return self._item, self._seq
+
+    def clear(self):
+        with self._cond:
+            self._item = None
+            self._cond.notify_all()
+
+    def wake(self):
+        with self._cond:
+            self._cond.notify_all()
+
+
+def _has_ort_cuda():
+    try:
+        import onnxruntime as ort
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except Exception:
+        return False
+
+
+def load_fast_yolo(pt_path, onnx_path, task, imgsz, use_cuda):
+    """Load CUDA FP16 ONNX model (auto-exported & synced with .pt mtime), falling back safely to PyTorch."""
+    pt_path = Path(pt_path)
+    onnx_path = Path(onnx_path)
+    if use_cuda and _has_ort_cuda():
+        try:
+            need_export = (not onnx_path.is_file()) or (
+                pt_path.is_file() and pt_path.stat().st_mtime > onnx_path.stat().st_mtime
+            )
+            if need_export and pt_path.is_file():
+                print(f"[AI Vision] Exporting FP16 ONNX ({imgsz}) for fast GPU inference: {onnx_path.name}...", flush=True)
+                tmp_m = YOLO(str(pt_path))
+                exported = tmp_m.export(format="onnx", imgsz=imgsz, half=True, simplify=False, device=0)
+                exp_p = Path(exported)
+                if exp_p.is_file() and exp_p.resolve() != onnx_path.resolve():
+                    onnx_path.parent.mkdir(parents=True, exist_ok=True)
+                    if onnx_path.is_file():
+                        onnx_path.unlink(missing_ok=True)
+                    exp_p.replace(onnx_path)
+            if onnx_path.is_file():
+                m = YOLO(str(onnx_path), task=task)
+                print(f"[AI Vision] Loaded CUDA FP16 ONNX: {onnx_path.name} (imgsz={imgsz})", flush=True)
+                return m, True
+        except Exception as e:
+            print(f"[AI Vision] ONNX load/export notice for {pt_path.name} (using PyTorch): {e}", flush=True)
+    m = YOLO(str(pt_path))
+    print(f"[AI Vision] Loaded PyTorch model: {pt_path.name}", flush=True)
+    return m, False
 
 
 def run_person_recognition(
     frame,
     person_model,
+    person_is_onnx,
+    pose_imgsz,
     reid_encoder,
     face_encoder,
     identity_manager,
     face_gallery,
     last_track_cid,
     track_feat_cache,
+    track_face_cache,
+    reid_cache_lock,
+    reid_slot,
     labels_map,
     conf_threshold,
-    imgsz,
     device,
     use_half,
 ):
-    """Run pose tracking + cached Re-ID + SFace anchor on a camera frame and return visual boxes + customer records."""
+    """Run fast pose tracking + non-blocking cached Re-ID + SFace anchor on a camera frame."""
     person_boxes = []
     customer_present = False
     customer_count = 0
@@ -365,19 +461,26 @@ def run_person_recognition(
     track_kwargs = {
         "persist": True,
         "classes": [0],
-        "conf": conf_threshold,
-        "imgsz": min(int(imgsz), 480),
+        "conf": min(0.32, float(conf_threshold)),
+        "imgsz": pose_imgsz,
         "device": device,
-        "quantize": 'fp16' if use_half else None,
         "verbose": False,
     }
+    if not person_is_onnx:
+        track_kwargs["quantize"] = "fp16" if use_half else None
     if CUSTOMER_TRACKER_CFG.is_file():
         track_kwargs["tracker"] = str(CUSTOMER_TRACKER_CFG)
+
+    def _safe_ts():
+        t = time.perf_counter()
+        if identity_manager is not None and t <= identity_manager.now:
+            t = identity_manager.now + 1e-4
+        return t
 
     p_results = person_model.track(frame, **track_kwargs)[0]
     if p_results.boxes is None or len(p_results.boxes) == 0:
         if identity_manager is not None:
-            identity_manager.update([], time.monotonic())
+            identity_manager.update([], _safe_ts())
         return person_boxes, customer_present, customer_count, customers_present
 
     boxes_xyxy = p_results.boxes.xyxy.cpu().numpy()
@@ -390,7 +493,7 @@ def run_person_recognition(
 
     if reid_encoder is None or identity_manager is None or p_results.boxes.id is None:
         if identity_manager is not None:
-            identity_manager.update([], time.monotonic())
+            identity_manager.update([], _safe_ts())
         for box_arr, conf, tid in zip(boxes_xyxy, confs, track_ids):
             xyxy = box_arr.astype(int)
             label = f"Khach #{tid}" if tid else "Khach hang"
@@ -406,56 +509,48 @@ def run_person_recognition(
             })
         return person_boxes, True, len(boxes_xyxy), customers_present
 
-    now_ts = time.monotonic()
+    now_ts = _safe_ts()
     kpts_list = (
         p_results.keypoints.data.cpu().numpy()
         if getattr(p_results, "keypoints", None) is not None and p_results.keypoints is not None
         else [None] * len(boxes_xyxy)
     )
-    # Only run ReID + Face on tracks that are not yet confirmed or haven't refreshed in 0.40s
     xywh_all = p_results.boxes.xywh.cpu().numpy()
-    need_reid_indices = []
-    for idx, (tid, box_arr, kp) in enumerate(zip(track_ids, boxes_xyxy, kpts_list)):
-        bw = float(box_arr[2] - box_arr[0])
-        bh = float(box_arr[3] - box_arr[1])
-        if not has_person_core(kp, bw, bh):
-            continue
-        cached = track_feat_cache.get(int(tid))
-        is_bound = int(tid) in identity_manager.bindings
-        if (not is_bound) or (cached is None) or ((now_ts - cached[0]) >= 0.40):
-            need_reid_indices.append(idx)
 
-    reid_map = {}
-    if need_reid_indices:
-        sub_xywh = xywh_all[need_reid_indices]
-        sub_feats = reid_encoder(frame, sub_xywh)
-        for idx, feat in zip(need_reid_indices, sub_feats):
-            tid_i = int(track_ids[idx])
-            fused_feat = extract_fused_appearance(frame, boxes_xyxy[idx], feat, keypoints=kpts_list[idx])
-            track_feat_cache[tid_i] = (now_ts, fused_feat)
-            reid_map[tid_i] = fused_feat
-
+    # Check which quality tracks need a fresh ReID / SFace extraction (submitted async -> ZERO stream stall!)
+    need_async_jobs = []
     people_obs = []
-    for tid, box_arr, conf, kp in zip(track_ids, boxes_xyxy, confs, kpts_list):
-        bw = float(box_arr[2] - box_arr[0])
-        bh = float(box_arr[3] - box_arr[1])
-        quality = has_person_core(kp, bw, bh)
-        tid_i = int(tid)
-        fused_feat = reid_map.get(tid_i)
-        if fused_feat is None and tid_i in track_feat_cache:
-            fused_feat = track_feat_cache[tid_i][1]
-        people_obs.append(ReIDPerson(
-            track=tid_i,
-            box=tuple(float(v) for v in box_arr),
-            feature=fused_feat,
-            confidence=float(conf),
-            quality=quality,
-        ))
-    if face_encoder is not None and need_reid_indices:
-        try:
-            face_encoder.assign(frame, people_obs)
-        except Exception:
-            pass
+    with reid_cache_lock:
+        for idx, (tid, box_arr, conf, kp) in enumerate(zip(track_ids, boxes_xyxy, confs, kpts_list)):
+            bw = float(box_arr[2] - box_arr[0])
+            bh = float(box_arr[3] - box_arr[1])
+            quality = has_person_core(kp, bw, bh)
+            tid_i = int(tid)
+            cached = track_feat_cache.get(tid_i)
+            cached_face = track_face_cache.get(tid_i)
+            fused_feat = cached[1] if cached is not None else None
+            face_feat = cached_face[1] if (cached_face is not None and (now_ts - cached_face[0]) <= 3.0) else None
+            if quality:
+                is_bound = tid_i in identity_manager.bindings
+                refresh_sec = 0.45 if is_bound else 0.12
+                if cached is None or (now_ts - cached[0]) >= refresh_sec:
+                    need_async_jobs.append((
+                        tid_i,
+                        box_arr.copy(),
+                        xywh_all[idx].copy(),
+                        kp.copy() if kp is not None else None,
+                    ))
+            people_obs.append(ReIDPerson(
+                track=tid_i,
+                box=tuple(float(v) for v in box_arr),
+                feature=fused_feat,
+                confidence=float(conf),
+                quality=quality,
+                face_feature=face_feat,
+            ))
+
+    if need_async_jobs and reid_slot is not None:
+        reid_slot.put((frame.copy(), need_async_jobs))
 
     decisions = identity_manager.update(people_obs, now_ts)
 
@@ -567,6 +662,8 @@ def run_person_recognition(
 def detect_shelf_hands(
     frame,
     hand_model,
+    hand_is_onnx,
+    pose_imgsz,
     reid_encoder,
     identity_manager,
     customers_from_person_cam,
@@ -578,15 +675,16 @@ def detect_shelf_hands(
     """Detect wrists/hands reaching into the shelf cam and resolve who they belong to via Cam 1's identity pool."""
     hand_points = []  # list of (wx, wy, linked_cid, display_label)
     fw = max(1, frame.shape[1])
-    res = hand_model.predict(
-        frame,
-        classes=[0],
-        conf=max(0.28, conf_threshold - 0.05),
-        imgsz=480,
-        device=device,
-        quantize='fp16' if use_half else None,
-        verbose=False,
-    )[0]
+    pred_kw = {
+        "classes": [0],
+        "conf": max(0.28, float(conf_threshold) - 0.04),
+        "imgsz": pose_imgsz,
+        "device": device,
+        "verbose": False,
+    }
+    if not hand_is_onnx:
+        pred_kw["quantize"] = "fp16" if use_half else None
+    res = hand_model.predict(frame, **pred_kw)[0]
 
     if res.boxes is None or len(res.boxes) == 0:
         return hand_points
@@ -793,8 +891,11 @@ class ProductOcclusionTracker:
                 continue
             if det["confidence"] < confirm_conf:
                 continue
-            # Avoid spawning duplicate overlapping track on same spot
-            dup = any(_bbox_iou(tr["box"], det["box"]) >= 0.40 for tr in self.tracks.values())
+            # Avoid spawning duplicate overlapping track on same spot (keep higher threshold so side-by-side/stacked cans both spawn!)
+            dup = any(
+                _bbox_iou(tr["box"], det["box"]) >= (0.55 if tr["name"] == det["name"] else 0.70)
+                for tr in self.tracks.values()
+            )
             if dup:
                 continue
             tid = self.next_id
@@ -914,13 +1015,20 @@ class ThreadedCapture:
             self._cap = None
 
 
-def open_capture(source, backend='auto'):
-    """Safe camera capture checking actual frames (handles Iriun Webcam & Laptop Webcam)."""
+def open_capture(source, backend='auto', profile='auto'):
+    """Safe high-FPS camera capture (MSMF 30 FPS for USB cam 0; DSHOW 30/60 FPS for Iriun)."""
     live = isinstance(source, int)
     backends = {'dshow': cv2.CAP_DSHOW, 'msmf': cv2.CAP_MSMF}
-    attempts = [backends[backend]] if backend != 'auto' else [cv2.CAP_DSHOW, cv2.CAP_MSMF]
     if not live:
         attempts = [cv2.CAP_ANY]
+    elif backend != 'auto':
+        attempts = [backends[backend]]
+    elif profile == 'usb' and source == 0:
+        # Windows Media Foundation delivers full 30.0 FPS on USB Camera 0 (DirectShow drops to ~25.8 FPS)
+        attempts = [cv2.CAP_MSMF, cv2.CAP_DSHOW]
+    else:
+        attempts = [cv2.CAP_DSHOW, cv2.CAP_MSMF]
+
     for api in attempts:
         cap = cv2.VideoCapture(source, api)
         if not cap.isOpened():
@@ -928,14 +1036,15 @@ def open_capture(source, backend='auto'):
             continue
         if live:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            if api == cv2.CAP_DSHOW:
+            if api == cv2.CAP_DSHOW and profile != 'iriun':
                 try:
                     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 except Exception:
                     pass
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            cap.set(cv2.CAP_PROP_FPS, 30)
+            # Request 60 FPS on Iriun (delivers 30 or 60 depending on phone), 30 FPS on UVC USB cams
+            cap.set(cv2.CAP_PROP_FPS, 60 if profile == 'iriun' else 30)
         last_valid = None
         for _ in range(10 if live else 1):
             ok, frame = cap.read()
@@ -956,20 +1065,46 @@ def open_capture(source, backend='auto'):
             return ThreadedCapture(cap, frame), frame, cv2.CAP_ANY
     return None, None, None
 
+
+def dedup_cross_class(raw_dets, iou_thresh=0.72):
+    """Merge duplicate detections of DIFFERENT classes on the exact same physical can without suppressing adjacent/stacked cans."""
+    if len(raw_dets) <= 1:
+        return raw_dets
+    ordered = sorted(raw_dets, key=lambda d: d["confidence"], reverse=True)
+    kept = []
+    for det in ordered:
+        is_dup = any(_bbox_iou(det["box"], k["box"]) >= iou_thresh for k in kept)
+        if not is_dup:
+            kept.append(det)
+    return kept
+
+
 def camera_inference_loop():
-    print(f"[AI Vision] Initializing models on device: {state.device}...", flush=True)
+    """Decoupled multi-threaded 30+ FPS AI Vision pipeline (independent Shelf & Person stream + async GPU/CPU AI workers)."""
+    print(f"[AI Vision] Initializing high-FPS ONNX/CUDA pipeline on device: {state.device}...", flush=True)
+    use_cuda = (state.device != 'cpu' and torch.cuda.is_available())
+    if use_cuda:
+        torch.backends.cudnn.benchmark = True
+
     product_model = None
+    product_is_onnx = False
     person_model = None
+    person_is_onnx = False
+    shelf_hand_model = None
+    hand_is_onnx = False
     drink_class_ids = None
-    product_tracker = ProductOcclusionTracker()
+    prod_imgsz = 640
+    pose_imgsz = 384
 
     try:
         if PRODUCTS_MODEL_PATH.is_file():
-            print(f"[AI Vision] Loading product model: {PRODUCTS_MODEL_PATH}", flush=True)
-            product_model = YOLO(str(PRODUCTS_MODEL_PATH))
+            prod_onnx = LOCAL_MODELS_DIR / "products_best_fp16.onnx"
+            product_model, product_is_onnx = load_fast_yolo(
+                PRODUCTS_MODEL_PATH, prod_onnx, task="detect", imgsz=prod_imgsz, use_cuda=use_cuda
+            )
             state.product_names = product_model.names
             drink_class_ids = resolve_soft_drink_ids(product_model.names)
-            print(f"[AI Vision] Soft-drink filter active: {len(drink_class_ids or [])} / {len(product_model.names)} classes", flush=True)
+            print(f"[AI Vision] Product classes ({len(product_model.names)}): {list(product_model.names.values())[:10]}", flush=True)
         else:
             print(f"[AI Vision] Warning: Product model not found at {PRODUCTS_MODEL_PATH}", flush=True)
     except Exception as e:
@@ -977,23 +1112,21 @@ def camera_inference_loop():
 
     try:
         if PERSON_MODEL_PATH.is_file():
-            print(f"[AI Vision] Loading person model: {PERSON_MODEL_PATH}", flush=True)
-            person_model = YOLO(str(PERSON_MODEL_PATH))
+            pose_onnx = LOCAL_MODELS_DIR / "yolo11n-pose_384_fp16.onnx"
+            person_model, person_is_onnx = load_fast_yolo(
+                PERSON_MODEL_PATH, pose_onnx, task="pose", imgsz=pose_imgsz, use_cuda=use_cuda
+            )
+            shelf_hand_model, hand_is_onnx = load_fast_yolo(
+                PERSON_MODEL_PATH, pose_onnx, task="pose", imgsz=pose_imgsz, use_cuda=use_cuda
+            )
     except Exception as e:
-        print(f"[AI Vision] Error loading person model: {e}", flush=True)
-
-    shelf_hand_model = None
-    try:
-        if PERSON_MODEL_PATH.is_file():
-            shelf_hand_model = YOLO(str(PERSON_MODEL_PATH))
-    except Exception as e:
-        print(f"[AI Vision] Shelf hand model notice: {e}", flush=True)
+        print(f"[AI Vision] Error loading pose models: {e}", flush=True)
 
     def _new_identity_manager():
         return CustomerIdentityManager(
-            stable_seconds=0.70,
-            min_frames=4,
-            max_gap=1.2,
+            stable_seconds=0.45,
+            min_frames=3,
+            max_gap=1.5,
             return_threshold=0.60,
             new_threshold=0.42,
             margin=0.05,
@@ -1007,6 +1140,10 @@ def camera_inference_loop():
     face_gallery = {}
     last_track_cid = {}
     track_feat_cache = {}
+    track_face_cache = {}
+    reid_cache_lock = threading.Lock()
+    identity_lock = threading.Lock()
+
     if REID_AVAILABLE and REID_MODEL_PATH.is_file():
         try:
             reid_dev = f"cuda:{state.device}" if str(state.device).isdecimal() and torch.cuda.is_available() else "cpu"
@@ -1016,7 +1153,7 @@ def camera_inference_loop():
             if FACE_FEATURES_AVAILABLE and FACE_MODELS_DIR.is_dir():
                 try:
                     face_encoder = FaceFeatures(FACE_MODELS_DIR)
-                    print(f"[AI Vision] Face anchor enabled (YuNet + SFace)", flush=True)
+                    print(f"[AI Vision] Async Face anchor enabled (YuNet + SFace)", flush=True)
                 except Exception as fe:
                     print(f"[AI Vision] Face anchor disabled: {fe}", flush=True)
         except Exception as e:
@@ -1024,93 +1161,551 @@ def camera_inference_loop():
             reid_encoder = None
             identity_manager = None
 
-    current_source = state.camera_source
-    current_dual_cam = state.dual_cam
-    current_person_source = state.person_source
-    print(f"[AI Vision] Opening shelf/primary camera source: {current_source}...", flush=True)
-    cap, first_frame, api = open_capture(current_source)
-    cap_person = None
-    if current_dual_cam and current_person_source != current_source:
-        print(f"[AI Vision] Opening person camera source: {current_person_source}...", flush=True)
-        cap_person, _, _ = open_capture(current_person_source)
+    # Warmup GPU models before opening streams so first frames are instant
+    dummy_frame = np.zeros((540, 960, 3), dtype=np.uint8)
+    try:
+        if product_model is not None:
+            kw = dict(imgsz=prod_imgsz, device=state.device, verbose=False)
+            if not product_is_onnx:
+                kw["quantize"] = "fp16" if use_cuda else None
+            product_model.predict(dummy_frame, **kw)
+        if person_model is not None:
+            kw = dict(classes=[0], imgsz=pose_imgsz, device=state.device, verbose=False)
+            if not person_is_onnx:
+                kw["quantize"] = "fp16" if use_cuda else None
+            person_model.predict(dummy_frame, **kw)
+    except Exception:
+        pass
 
-    if cap is None:
-        print(f"[AI Vision] Warning: Camera {current_source} could not be opened initially.", flush=True)
+    # Shared non-blocking AI state between capture streams and background AI workers
+    ai_shared_lock = threading.Lock()
+    ai_shared = {
+        "person_boxes": [],
+        "customer_present": False,
+        "customer_count": 0,
+        "customers_present": [],
+        "shelf_hands": [],
+        "shelf_hand_seq": 0,
+        "product_dets": [],
+        "hold_candidates": {},
+        "active_holds": {},
+        "pickup_memory": [],
+    }
 
-    use_half = (state.device != 'cpu' and torch.cuda.is_available())
-    last_cam_seq = 0
-    last_person_seq = 0
-    loop_idx = 0
-    person_loop_idx = 0
-    last_person_boxes = []
-    last_customer_present = False
-    last_customer_count = 0
-    last_customers_present = []
-    last_shelf_hands = []
-    hold_candidates = {}
-    active_holds = {}
-    pickup_memory = []
-    last_interaction_ts = {}
-    last_time = time.perf_counter()
-    fps_history = []
-    last_person_time = time.perf_counter()
-    person_fps_history = []
+    shelf_ai_slot = LatestSlot()
+    shelf_hand_slot = LatestSlot()
+    person_ai_slot = LatestSlot()
+    reid_slot = LatestSlot()
 
-    print(f"[AI Vision] Starting capture & inference pipeline (device={state.device}, fp16={use_half}, dual_cam={current_dual_cam})...", flush=True)
+    product_tracker = ProductOcclusionTracker()
+    product_tracker_lock = threading.Lock()
 
-    while state.running:
-        # Handle customer ID & interaction reset requests
-        if state.reset_customers_requested:
+    # Camera swap coordination between shelf_stream_loop and person_stream_loop
+    cam_coord_lock = threading.Lock()
+    cam_owner = {"shelf": None, "person": None}
+
+    def handle_reset_if_needed():
+        nonlocal identity_manager
+        if not state.reset_customers_requested:
+            return
+        with identity_lock:
             if identity_manager is not None:
                 identity_manager = _new_identity_manager()
             face_gallery.clear()
             last_track_cid.clear()
+        with reid_cache_lock:
             track_feat_cache.clear()
-            last_person_boxes = []
-            last_customer_present = False
-            last_customer_count = 0
-            last_customers_present = []
-            last_shelf_hands = []
-            hold_candidates.clear()
-            active_holds.clear()
-            pickup_memory.clear()
-            last_interaction_ts.clear()
-            with state.lock:
-                state.recent_interactions.clear()
-                state.recent_pickup_events.clear()
-                state.customers_present = []
-                state.customer_count = 0
-                state.customer_detected = False
-                state.customer_labels.clear()
-                state.pending_entry_bindings.clear()
-                state.reset_customers_requested = False
-            print("[AI Vision] Reset customer IDs, face gallery, and interaction log.", flush=True)
+            track_face_cache.clear()
+        with ai_shared_lock:
+            ai_shared["person_boxes"] = []
+            ai_shared["customer_present"] = False
+            ai_shared["customer_count"] = 0
+            ai_shared["customers_present"] = []
+            ai_shared["shelf_hands"] = []
+            ai_shared["hold_candidates"].clear()
+            ai_shared["active_holds"].clear()
+            ai_shared["pickup_memory"].clear()
+        with state.lock:
+            state.recent_interactions.clear()
+            state.recent_pickup_events.clear()
+            state.customers_present = []
+            state.customer_count = 0
+            state.customer_detected = False
+            state.customer_labels.clear()
+            state.pending_entry_bindings.clear()
+            state.reset_customers_requested = False
+        print("[AI Vision] Reset customer IDs, face gallery, and interaction log.", flush=True)
 
-        # Handle dynamic source / dual-cam changes safely (release both first when swapping!)
-        shelf_changed = state.camera_source != current_source
-        person_changed = (state.dual_cam != current_dual_cam) or (state.person_source != current_person_source)
-        if shelf_changed or person_changed:
-            need_release_person_first = person_changed or (shelf_changed and state.camera_source == current_person_source)
-            if need_release_person_first and cap_person:
-                cap_person.release()
-                cap_person = None
-            if shelf_changed:
-                print(f"[AI Vision] Switching primary camera from {current_source} to {state.camera_source}...", flush=True)
-                if cap:
-                    cap.release()
-                    cap = None
-                current_source = state.camera_source
-                last_cam_seq = 0
-                product_tracker.reset()
-                cap, _, _ = open_capture(current_source)
-            if person_changed or need_release_person_first:
-                current_dual_cam = state.dual_cam
-                current_person_source = state.person_source
+    # -------------------------------------------------------------------------
+    # WORKER 1: Async Re-ID + YuNet/SFace CPU Worker (NEVER blocks streams!)
+    # -------------------------------------------------------------------------
+    def reid_face_worker():
+        last_seq = 0
+        while state.running:
+            job, last_seq = reid_slot.take(last_seq, timeout=0.1)
+            if job is None or reid_encoder is None:
+                continue
+            frame_copy, items = job
+            if not items:
+                continue
+            try:
+                now_ts = time.perf_counter()
+                sub_xywh = np.array([it[2] for it in items], dtype=np.float32)
+                sub_feats = reid_encoder(frame_copy, sub_xywh)
+                obs_for_face = []
+                extracted_feats = {}
+                for (tid_i, box_arr, _xywh, kp), feat in zip(items, sub_feats):
+                    fused = extract_fused_appearance(frame_copy, box_arr, feat, keypoints=kp)
+                    extracted_feats[tid_i] = fused
+                    obs_for_face.append(ReIDPerson(
+                        track=tid_i,
+                        box=tuple(float(v) for v in box_arr),
+                        feature=fused,
+                        confidence=0.9,
+                        quality=True,
+                    ))
+                if face_encoder is not None and obs_for_face:
+                    try:
+                        face_encoder.assign(frame_copy, obs_for_face)
+                    except Exception:
+                        pass
+                with reid_cache_lock:
+                    for obs in obs_for_face:
+                        track_feat_cache[obs.track] = (now_ts, extracted_feats.get(obs.track))
+                        if obs.face_feature is not None:
+                            track_face_cache[obs.track] = (now_ts, obs.face_feature)
+                    # Prune very old tracks (>30s)
+                    if len(track_feat_cache) > 64:
+                        stale = [k for k, v in track_feat_cache.items() if (now_ts - v[0]) > 30.0]
+                        for k in stale:
+                            track_feat_cache.pop(k, None)
+                            track_face_cache.pop(k, None)
+            except Exception as e:
+                print(f"[AI Vision] Async ReID/Face notice: {e}", flush=True)
+
+    # -------------------------------------------------------------------------
+    # WORKER 2: Async Person Pose + Tracking Worker (~30-75 Hz)
+    # -------------------------------------------------------------------------
+    def person_ai_worker():
+        last_seq = 0
+        fps_hist = []
+        last_t = time.perf_counter()
+        while state.running:
+            handle_reset_if_needed()
+            job, last_seq = person_ai_slot.take(last_seq, timeout=0.1)
+            if job is None or person_model is None:
+                continue
+            p_frame = job
+            with state.lock:
+                labels_map = dict(state.customer_labels)
+                conf_thr = state.conf_threshold
+            try:
+                with identity_lock:
+                    p_boxes, c_pres, c_cnt, c_list = run_person_recognition(
+                        p_frame, person_model, person_is_onnx, pose_imgsz,
+                        reid_encoder, face_encoder, identity_manager,
+                        face_gallery, last_track_cid, track_feat_cache, track_face_cache,
+                        reid_cache_lock, reid_slot, labels_map, conf_thr, state.device, use_cuda,
+                    )
+                with ai_shared_lock:
+                    ai_shared["person_boxes"] = p_boxes
+                    ai_shared["customer_present"] = c_pres
+                    ai_shared["customer_count"] = c_cnt
+                    ai_shared["customers_present"] = c_list
+                now_t = time.perf_counter()
+                dt = now_t - last_t
+                last_t = now_t
+                if 0 < dt < 1.0:
+                    fps_hist.append(1.0 / dt)
+                    if len(fps_hist) > 15:
+                        fps_hist.pop(0)
+                    state.ai_person_fps = round(sum(fps_hist) / len(fps_hist), 1)
+            except Exception as e:
+                print(f"[AI Vision] Person AI worker notice: {e}", flush=True)
+
+    # -------------------------------------------------------------------------
+    # WORKER 3: Async Shelf Hand-Linking Worker (NEVER blocks products!)
+    # -------------------------------------------------------------------------
+    def shelf_hand_worker():
+        last_seq = 0
+        last_run = 0.0
+        while state.running:
+            job, last_seq = shelf_hand_slot.take(last_seq, timeout=0.1)
+            if job is None or shelf_hand_model is None:
+                continue
+            with ai_shared_lock:
+                c_pres = ai_shared["customer_present"]
+                c_list = list(ai_shared["customers_present"])
+            interval = 0.18 if c_pres else 0.85
+            now_t = time.perf_counter()
+            if (now_t - last_run) < interval:
+                continue
+            last_run = now_t
+            with state.lock:
+                labels_map = dict(state.customer_labels)
+                conf_thr = state.conf_threshold
+            try:
+                hands = detect_shelf_hands(
+                    job, shelf_hand_model, hand_is_onnx, pose_imgsz,
+                    reid_encoder, identity_manager, c_list, labels_map,
+                    conf_thr, state.device, use_cuda,
+                )
+                with ai_shared_lock:
+                    ai_shared["shelf_hands"] = hands
+                    ai_shared["shelf_hand_seq"] += 1
+            except Exception as e:
+                print(f"[AI Vision] Shelf hand worker notice: {e}", flush=True)
+
+    # -------------------------------------------------------------------------
+    # WORKER 4: Async Shelf Product AI Worker (HD ROI Crop + FP16 ONNX ~80 Hz)
+    # -------------------------------------------------------------------------
+    def shelf_ai_worker():
+        last_seq = 0
+        last_hand_seq = -1
+        fps_hist = []
+        last_t = time.perf_counter()
+        while state.running:
+            job, last_seq = shelf_ai_slot.take(last_seq, timeout=0.1)
+            if job is None or product_model is None:
+                continue
+            if state.model_mode not in ("both", "products"):
+                with ai_shared_lock:
+                    ai_shared["product_dets"] = []
+                continue
+
+            raw_hd, disp_w, disp_h = job
+            rh, rw = raw_hd.shape[:2]
+            scale_x = disp_w / float(rw)
+            scale_y = disp_h / float(rh)
+
+            # Crop directly from crisp HD frame around padded SHELF ROI so cans match training scale (0.26 -> 0.60+!)
+            rx1_n, ry1_n, rx2_n, ry2_n = state.shelf_roi
+            cx1 = max(0, int((rx1_n - 0.04) * rw))
+            cy1 = max(0, int((ry1_n - 0.06) * rh))
+            cx2 = min(rw, int((rx2_n + 0.04) * rw))
+            cy2 = min(rh, int((ry2_n + 0.05) * rh))
+            if (cx2 - cx1) < 120 or (cy2 - cy1) < 120:
+                cx1, cy1, cx2, cy2 = 0, 0, rw, rh
+            roi_crop = raw_hd[cy1:cy2, cx1:cx2]
+
+            confirm_conf = state.conf_threshold
+            low_conf = max(0.18, confirm_conf - 0.14)
+            raw_dets = []
+            try:
+                pred_kw = {
+                    "conf": low_conf,
+                    "iou": 0.58,
+                    "agnostic_nms": False,
+                    "classes": drink_class_ids,
+                    "max_det": 25,
+                    "imgsz": prod_imgsz,
+                    "device": state.device,
+                    "verbose": False,
+                }
+                if not product_is_onnx:
+                    pred_kw["quantize"] = "fp16" if use_cuda else None
+                prod_results = product_model.predict(roi_crop, **pred_kw)[0]
+
+                frame_area = float(disp_w * disp_h)
+                if prod_results.boxes is not None:
+                    for box in prod_results.boxes:
+                        xyxy_c = box.xyxy[0].cpu().numpy()
+                        x1 = int(round((xyxy_c[0] + cx1) * scale_x))
+                        y1 = int(round((xyxy_c[1] + cy1) * scale_y))
+                        x2 = int(round((xyxy_c[2] + cx1) * scale_x))
+                        y2 = int(round((xyxy_c[3] + cy1) * scale_y))
+                        x1 = max(0, min(disp_w - 1, x1))
+                        y1 = max(0, min(disp_h - 1, y1))
+                        x2 = max(x1 + 1, min(disp_w, x2))
+                        y2 = max(y1 + 1, min(disp_h, y2))
+                        bw = x2 - x1
+                        bh = y2 - y1
+                        # Relaxed filter: supports close-up, side-by-side, slightly tilted cans & bottles
+                        if bw < 16 or bh < 22 or (bw * bh) > (0.45 * frame_area) or bh < (bw * 0.75):
+                            continue
+                        cls_idx = int(box.cls[0].cpu().item())
+                        conf = float(box.conf[0].cpu().item())
+                        name = product_model.names.get(cls_idx, f"Product_{cls_idx}")
+                        raw_dets.append({
+                            "name": name,
+                            "confidence": conf,
+                            "box": [x1, y1, x2, y2],
+                        })
+                raw_dets = dedup_cross_class(raw_dets, iou_thresh=0.72)
+            except Exception as e:
+                print(f"[AI Vision] Product AI worker notice: {e}", flush=True)
+
+            with ai_shared_lock:
+                c_pres = ai_shared["customer_present"]
+                hands = list(ai_shared["shelf_hands"])
+                hand_seq = ai_shared["shelf_hand_seq"]
+            hand_ran = (hand_seq != last_hand_seq)
+            last_hand_seq = hand_seq
+
+            with product_tracker_lock:
+                tracked = product_tracker.update(
+                    raw_dets, confirm_conf=confirm_conf, customer_present=c_pres, hand_points=hands
+                )
+
+            dets_out = [
+                {
+                    "name": item["name"],
+                    "confidence": item["confidence"],
+                    "box": item["box"],
+                    "occluded": item["occluded"],
+                    "moved": item.get("moved", False),
+                    "grip_occluded": item.get("grip_occluded", False),
+                }
+                for item in tracked
+            ]
+
+            # Update touch / hold interaction memory cleanly
+            now_wall = time.time()
+            frame_touched_keys = set()
+            rx1_px, ry1_px = int(rx1_n * disp_w), int(ry1_n * disp_h)
+            rx2_px, ry2_px = int(rx2_n * disp_w), int(ry2_n * disp_h)
+            with state.lock:
+                labels_map = dict(state.customer_labels)
+                is_dual = state.dual_cam and (state.person_source != state.camera_source)
+
+            with ai_shared_lock:
+                ai_shared["product_dets"] = dets_out
+                if is_dual:
+                    if hands:
+                        for wx, wy, linked_cid, _disp in hands:
+                            touched_name = None
+                            held_name = None
+                            best_dist = float("inf")
+                            for det_item in dets_out:
+                                bx1, by1, bx2, by2 = det_item["box"]
+                                pad_x = min(22, max(10, int(0.18 * (bx2 - bx1))))
+                                pad_y = min(20, max(10, int(0.14 * (by2 - by1))))
+                                if (bx1 - pad_x) <= wx <= (bx2 + pad_x) and (by1 - pad_y) <= wy <= (by2 + pad_y):
+                                    cx = 0.5 * (bx1 + bx2)
+                                    cy = 0.5 * (by1 + by2)
+                                    dist = (wx - cx) ** 2 + (wy - cy) ** 2
+                                    if dist < best_dist:
+                                        best_dist = dist
+                                        touched_name = det_item["name"]
+                                        held_name = det_item["name"] if (det_item.get("moved") or det_item.get("grip_occluded")) else None
+                            if held_name and linked_cid:
+                                frame_touched_keys.add((linked_cid, held_name))
+                            if linked_cid and (held_name or (rx1_px <= wx <= rx2_px and ry1_px <= wy <= ry2_px)):
+                                ev_prod = held_name or touched_name or ""
+                                ev_kind = "pickup" if held_name else "reach"
+                                pm_list = ai_shared["pickup_memory"]
+                                pm_list[:] = [
+                                    pm for pm in pm_list
+                                    if not (pm["customer_id"] == linked_cid and pm["product"] == ev_prod and pm["event_type"] == ev_kind)
+                                ]
+                                pm_list.insert(0, {
+                                    "customer_id": linked_cid,
+                                    "display_name": labels_map.get(linked_cid),
+                                    "product": ev_prod,
+                                    "event_type": ev_kind,
+                                    "ts": now_wall,
+                                })
+                    updated_holds = update_hold_state(
+                        now_wall, hand_ran, frame_touched_keys,
+                        ai_shared["hold_candidates"], ai_shared["active_holds"], labels_map,
+                    )
+                    pm_list = ai_shared["pickup_memory"]
+                    for uh in updated_holds:
+                        pm_list[:] = [
+                            pm for pm in pm_list
+                            if not (pm["customer_id"] == uh["customer_id"] and pm["product"] == uh["product"] and pm["event_type"] == "confirmed_hold")
+                        ]
+                        pm_list.insert(0, {
+                            "customer_id": uh["customer_id"],
+                            "display_name": uh.get("display_name"),
+                            "product": uh["product"],
+                            "event_type": "confirmed_hold",
+                            "ts": now_wall,
+                        })
+                    pm_list[:] = [pm for pm in pm_list if (now_wall - pm["ts"]) <= 12.0][:15]
+                    pm_snap = list(pm_list)
+                else:
+                    ai_shared["hold_candidates"].clear()
+                    ai_shared["active_holds"].clear()
+                    ai_shared["pickup_memory"].clear()
+                    updated_holds = []
+                    pm_snap = []
+
+            with state.lock:
+                state.recent_interactions = updated_holds
+                state.recent_pickup_events = pm_snap
+
+            now_t = time.perf_counter()
+            dt = now_t - last_t
+            last_t = now_t
+            if 0 < dt < 1.0:
+                fps_hist.append(1.0 / dt)
+                if len(fps_hist) > 20:
+                    fps_hist.pop(0)
+                state.ai_prod_fps = round(sum(fps_hist) / len(fps_hist), 1)
+
+    # -------------------------------------------------------------------------
+    # STREAM THREAD 2: Independent Person Camera Loop (Locked 30+ FPS!)
+    # -------------------------------------------------------------------------
+    def person_stream_loop():
+        cap_person = None
+        current_dual = None
+        current_psrc = None
+        current_pprof = None
+        last_person_seq = 0
+        last_person_time = time.perf_counter()
+        person_fps_history = []
+        target_w = 960
+
+        while state.running:
+            want_dual = bool(state.dual_cam) and (state.person_source != state.camera_source)
+            want_src = state.person_source
+            want_prof = state.person_profile
+
+            if not want_dual:
+                if cap_person is not None:
+                    cap_person.release()
+                    cap_person = None
+                    with cam_coord_lock:
+                        cam_owner["person"] = None
+                current_dual = False
+                current_psrc = None
+                time.sleep(0.08)
+                continue
+
+            if (want_dual != current_dual) or (want_src != current_psrc) or (want_prof != current_pprof):
+                if cap_person is not None:
+                    cap_person.release()
+                    cap_person = None
+                    with cam_coord_lock:
+                        cam_owner["person"] = None
+                # Wait briefly if shelf thread is releasing this exact index during a camera swap
+                for _ in range(30):
+                    with cam_coord_lock:
+                        if cam_owner["shelf"] != want_src:
+                            break
+                    time.sleep(0.05)
+                current_dual = want_dual
+                current_psrc = want_src
+                current_pprof = want_prof
                 last_person_seq = 0
-                last_person_boxes = []
-                if current_dual_cam and current_person_source != current_source:
-                    print(f"[AI Vision] Dual-cam enabled -> opening person camera {current_person_source}...", flush=True)
-                    cap_person, _, _ = open_capture(current_person_source)
+                person_fps_history.clear()
+                print(f"[AI Vision] Opening dedicated person camera source: {current_psrc} (profile={current_pprof})...", flush=True)
+                cap_person, _, _ = open_capture(current_psrc, profile=current_pprof)
+                if cap_person is not None:
+                    with cam_coord_lock:
+                        cam_owner["person"] = current_psrc
+
+            if cap_person is None or not cap_person.isOpened():
+                placeholder_p = create_no_camera_frame(
+                    "KHONG MO DUOC CAM KHACH HANG",
+                    f"Kiem tra Camera nguoi (source {current_psrc})"
+                )
+                encode_and_store_person_frame(placeholder_p, 0.0, (640, 480))
+                time.sleep(0.8)
+                last_person_seq = 0
+                cap_person, _, _ = open_capture(current_psrc, profile=current_pprof)
+                if cap_person is not None:
+                    with cam_coord_lock:
+                        cam_owner["person"] = current_psrc
+                continue
+
+            ret_p, raw_p, last_person_seq = cap_person.read_latest(last_person_seq, timeout=0.05)
+            if not ret_p or raw_p is None:
+                continue
+
+            if state.person_mirror and state.person_flip_v:
+                raw_p = cv2.flip(raw_p, -1)
+            elif state.person_mirror:
+                raw_p = cv2.flip(raw_p, 1)
+            elif state.person_flip_v:
+                raw_p = cv2.flip(raw_p, 0)
+
+            ph_raw, pw_raw = raw_p.shape[:2]
+            if pw_raw > target_w:
+                sc_p = target_w / float(pw_raw)
+                p_frame = cv2.resize(raw_p, (target_w, int(round(ph_raw * sc_p))))
+            else:
+                p_frame = raw_p.copy()
+
+            # Submit latest frame to async PersonAIWorker (non-blocking, ~0.01 ms!)
+            if person_model is not None:
+                person_ai_slot.put(p_frame.copy())
+
+            with ai_shared_lock:
+                p_boxes = list(ai_shared["person_boxes"])
+                c_cnt = ai_shared["customer_count"]
+
+            for xyxy, label, box_color in p_boxes:
+                cv2.rectangle(p_frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), box_color, 2)
+                draw_badge(p_frame, label, xyxy[0], xyxy[1] - 8, box_color, (20, 20, 20))
+
+            now_p = time.perf_counter()
+            person_fps_history.append(now_p)
+            if len(person_fps_history) > 25:
+                person_fps_history.pop(0)
+            span_p = (person_fps_history[-1] - person_fps_history[0]) if len(person_fps_history) >= 2 else 0.0
+            avg_p_fps = ((len(person_fps_history) - 1) / span_p) if span_p > 0.05 else 0.0
+            draw_person_hud(p_frame, avg_p_fps, c_cnt, state.device, current_psrc)
+            encode_and_store_person_frame(p_frame, avg_p_fps, (pw_raw, ph_raw))
+
+        if cap_person is not None:
+            cap_person.release()
+            with cam_coord_lock:
+                cam_owner["person"] = None
+
+    # Launch background AI workers + dedicated Person camera stream thread
+    workers = [
+        threading.Thread(target=reid_face_worker, name="ReIDFaceWorker", daemon=True),
+        threading.Thread(target=person_ai_worker, name="PersonAIWorker", daemon=True),
+        threading.Thread(target=shelf_hand_worker, name="ShelfHandWorker", daemon=True),
+        threading.Thread(target=shelf_ai_worker, name="ShelfAIWorker", daemon=True),
+        threading.Thread(target=person_stream_loop, name="PersonStreamLoop", daemon=True),
+    ]
+    for t in workers:
+        t.start()
+
+    # -------------------------------------------------------------------------
+    # STREAM THREAD 1 (Current Thread): Independent Shelf Camera Loop (30+ FPS!)
+    # -------------------------------------------------------------------------
+    current_source = None
+    current_profile = None
+    cap = None
+    last_cam_seq = 0
+    last_time = time.perf_counter()
+    fps_history = []
+    target_w = 960
+
+    print(f"[AI Vision] Decoupled high-FPS pipeline active (device={state.device}, onnx_prod={product_is_onnx}, onnx_pose={person_is_onnx}, dual_cam={state.dual_cam})", flush=True)
+
+    while state.running:
+        handle_reset_if_needed()
+
+        want_src = state.camera_source
+        want_prof = state.source_profile
+        if want_src != current_source or want_prof != current_profile:
+            if cap is not None:
+                cap.release()
+                cap = None
+                with cam_coord_lock:
+                    cam_owner["shelf"] = None
+            # Wait briefly if person thread is releasing this exact index during a camera swap
+            for _ in range(30):
+                with cam_coord_lock:
+                    if cam_owner["person"] != want_src:
+                        break
+                time.sleep(0.05)
+            print(f"[AI Vision] Opening shelf camera source: {want_src} (profile={want_prof})...", flush=True)
+            current_source = want_src
+            current_profile = want_prof
+            last_cam_seq = 0
+            fps_history.clear()
+            with product_tracker_lock:
+                product_tracker.reset()
+            cap, _, _ = open_capture(current_source, profile=current_profile)
+            if cap is not None:
+                with cam_coord_lock:
+                    cam_owner["shelf"] = current_source
 
         if cap is None or not cap.isOpened():
             placeholder = create_no_camera_frame(
@@ -1118,9 +1713,12 @@ def camera_inference_loop():
                 f"Kiem tra Iriun Webcam hoac Webcam Laptop (SRC {current_source})"
             )
             encode_and_store_frame(placeholder, [], False, 0.0)
-            time.sleep(1.0)
+            time.sleep(0.8)
             last_cam_seq = 0
-            cap, _, _ = open_capture(current_source)
+            cap, _, _ = open_capture(current_source, profile=current_profile)
+            if cap is not None:
+                with cam_coord_lock:
+                    cam_owner["shelf"] = current_source
             continue
 
         ret, raw, last_cam_seq = cap.read_latest(last_cam_seq, timeout=0.05)
@@ -1134,268 +1732,84 @@ def camera_inference_loop():
         elif state.shelf_flip_v:
             raw = cv2.flip(raw, 0)
 
-        loop_idx += 1
         h, w = raw.shape[:2]
         with state.lock:
             state.resolution = (w, h)
-            labels_map = dict(state.customer_labels)
 
-        # Work on resized frame for high inference FPS
-        target_w = 960
         if w > target_w:
-            scale = target_w / w
-            frame = cv2.resize(raw, (target_w, int(h * scale)))
+            scale = target_w / float(w)
+            frame = cv2.resize(raw, (target_w, int(round(h * scale))))
         else:
             frame = raw.copy()
-
         fh, fw = frame.shape[:2]
-        detections = []
-        customer_present = False
-        customer_count = 0
 
-        # =====================================================================
-        # 1. PERSON TRACKING + PERSISTENT RE-ID (Dual-cam Cam 1 OR Single-cam)
-        # =====================================================================
-        hand_ran = False
-        if current_dual_cam and current_person_source != current_source:
-            if cap_person is None or not cap_person.isOpened():
-                if loop_idx % 30 == 1:
-                    if cap_person:
-                        cap_person.release()
-                    cap_person, _, _ = open_capture(current_person_source)
-                    placeholder_p = create_no_camera_frame(
-                        "KHONG MO DUOC CAM KHACH HANG",
-                        f"Kiem tra Camera nguoi (source {current_person_source})"
-                    )
-                    encode_and_store_person_frame(placeholder_p, 0.0, (640, 480))
-            elif person_model:
-                ret_p, raw_p, last_person_seq = cap_person.read_latest(last_person_seq, timeout=0.001)
-                if ret_p and raw_p is not None:
-                    person_loop_idx += 1
-                    if state.person_mirror and state.person_flip_v:
-                        raw_p = cv2.flip(raw_p, -1)
-                    elif state.person_mirror:
-                        raw_p = cv2.flip(raw_p, 1)
-                    elif state.person_flip_v:
-                        raw_p = cv2.flip(raw_p, 0)
-                    ph_raw, pw_raw = raw_p.shape[:2]
-                    if pw_raw > target_w:
-                        sc_p = target_w / pw_raw
-                        p_frame = cv2.resize(raw_p, (target_w, int(ph_raw * sc_p)))
-                    else:
-                        p_frame = raw_p.copy()
-                    if person_loop_idx % 3 == 1:
-                        try:
-                            p_boxes, c_pres, c_cnt, c_list = run_person_recognition(
-                                p_frame, person_model, reid_encoder, face_encoder,
-                                identity_manager, face_gallery, last_track_cid, track_feat_cache, labels_map,
-                                state.conf_threshold, state.imgsz, state.device, use_half,
-                            )
-                            last_person_boxes = p_boxes
-                            last_customer_present = c_pres
-                            last_customer_count = c_cnt
-                            last_customers_present = c_list
-                        except Exception as e:
-                            print(f"[AI Vision] Dual-cam person notice: {e}", flush=True)
+        is_dual = bool(state.dual_cam) and (state.person_source != current_source)
 
-                    for xyxy, label, box_color in last_person_boxes:
-                        cv2.rectangle(p_frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), box_color, 2)
-                        draw_badge(p_frame, label, xyxy[0], xyxy[1] - 8, box_color, (20, 20, 20))
+        # Dispatch latest frames to async AI workers (non-blocking, ~0.02 ms!)
+        if product_model is not None and state.model_mode in ("both", "products"):
+            shelf_ai_slot.put((raw, fw, fh))
+        if is_dual and shelf_hand_model is not None:
+            shelf_hand_slot.put(frame)
+        elif (not is_dual) and person_model is not None and state.model_mode in ("both", "person"):
+            person_ai_slot.put(frame.copy())
 
-                    now_p = time.perf_counter()
-                    dt_p = now_p - last_person_time
-                    last_person_time = now_p
-                    if 0 < dt_p < 1.0:
-                        person_fps_history.append(1.0 / dt_p)
-                        if len(person_fps_history) > 15:
-                            person_fps_history.pop(0)
-                    avg_p_fps = sum(person_fps_history) / len(person_fps_history) if person_fps_history else 0.0
-                    draw_person_hud(p_frame, avg_p_fps, last_customer_count, state.device, current_person_source)
-                    encode_and_store_person_frame(p_frame, avg_p_fps, (pw_raw, ph_raw))
+        # Read latest AI overlay state without blocking capture/stream
+        with ai_shared_lock:
+            detections = list(ai_shared["product_dets"])
+            hands = list(ai_shared["shelf_hands"]) if is_dual else []
+            customer_present = ai_shared["customer_present"]
+            customer_count = ai_shared["customer_count"]
+            customers_present = list(ai_shared["customers_present"])
+            single_person_boxes = [] if is_dual else list(ai_shared["person_boxes"])
 
-            customer_present = last_customer_present
-            customer_count = last_customer_count
+        # Draw single-cam person boxes if not in dual-cam mode
+        for xyxy, label, box_color in single_person_boxes:
+            cv2.rectangle(frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), box_color, 2)
+            draw_badge(frame, label, xyxy[0], xyxy[1] - 8, box_color, (20, 20, 20))
 
-            # Cross-camera hand/touch linking on Shelf Cam (Cam 2)
-            hand_interval = 4 if customer_present else 8
-            if shelf_hand_model and (loop_idx % hand_interval == 1):
-                hand_ran = True
-                try:
-                    last_shelf_hands = detect_shelf_hands(
-                        frame, shelf_hand_model, reid_encoder, identity_manager,
-                        last_customers_present, labels_map, state.conf_threshold, state.device, use_half,
-                    )
-                except Exception as e:
-                    print(f"[AI Vision] Shelf hand link notice: {e}", flush=True)
-        elif person_model and state.model_mode in ("both", "person"):
-            run_person = (state.model_mode == "person") or (loop_idx % 3 == 1)
-            if run_person:
-                try:
-                    p_boxes, c_pres, c_cnt, c_list = run_person_recognition(
-                        frame, person_model, reid_encoder, face_encoder,
-                        identity_manager, face_gallery, last_track_cid, track_feat_cache, labels_map,
-                        state.conf_threshold, state.imgsz, state.device, use_half,
-                    )
-                    last_person_boxes = p_boxes
-                    last_customer_present = c_pres
-                    last_customer_count = c_cnt
-                    last_customers_present = c_list
-                except Exception as e:
-                    print(f"[AI Vision] Person inference notice: {e}", flush=True)
+        # Draw product boxes
+        for item in detections:
+            xyxy = item["box"]
+            name = item["name"]
+            conf = item["confidence"]
+            occluded = item["occluded"]
+            if occluded:
+                box_color = (0, 190, 255)
+                badge_text = f"{name} [BI CHE]"
+            else:
+                box_color = (0, 230, 115)
+                badge_text = f"{name} ({conf*100:.0f}%)"
+            cv2.rectangle(frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), box_color, 2)
+            draw_badge(frame, badge_text, xyxy[0], xyxy[1] - 6, box_color, (0, 0, 0))
 
-            customer_present = last_customer_present
-            customer_count = last_customer_count
-            for xyxy, label, box_color in last_person_boxes:
-                cv2.rectangle(frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), box_color, 2)
-                draw_badge(frame, label, xyxy[0], xyxy[1] - 8, box_color, (20, 20, 20))
-
-        # 2. Product Detection (Soft-drink filtered + Agnostic NMS + Occlusion Tracking)
-        if product_model and state.model_mode in ("both", "products"):
-            raw_dets = []
-            confirm_conf = state.conf_threshold
-            # Dual-threshold: lower conf can sustain already-locked cans when a hand partially covers them
-            low_conf = max(0.20, confirm_conf - 0.16)
-            try:
-                prod_results = product_model(
-                    frame,
-                    conf=low_conf,
-                    iou=0.45,
-                    agnostic_nms=True,
-                    classes=drink_class_ids,
-                    max_det=25,
-                    imgsz=state.product_imgsz,
-                    device=state.device,
-                    quantize='fp16' if use_half else None,
-                    verbose=False
-                )[0]
-
-                frame_area = float(fw * fh)
-                if prod_results.boxes is not None:
-                    for box in prod_results.boxes:
-                        xyxy = box.xyxy[0].cpu().numpy().astype(int)
-                        bw = max(0, int(xyxy[2] - xyxy[0]))
-                        bh = max(0, int(xyxy[3] - xyxy[1]))
-                        # Reject giant/square background boxes (>22% of frame or wider than tall) and tiny noise boxes
-                        if bw < 18 or bh < 24 or (bw * bh) > (0.22 * frame_area) or bh < (bw * 1.15):
-                            continue
-                        cls_idx = int(box.cls[0].cpu().item())
-                        conf = float(box.conf[0].cpu().item())
-                        name = product_model.names.get(cls_idx, f"Product_{cls_idx}")
-                        raw_dets.append({
-                            "name": name,
-                            "confidence": conf,
-                            "box": [int(xyxy[0]), int(xyxy[1]), int(xyxy[2]), int(xyxy[3])]
-                        })
-            except Exception as e:
-                print(f"[AI Vision] Product inference notice: {e}", flush=True)
-
-            tracked = product_tracker.update(
-                raw_dets, confirm_conf=confirm_conf, customer_present=customer_present, hand_points=last_shelf_hands
-            )
-            for item in tracked:
-                xyxy = item["box"]
-                name = item["name"]
-                conf = item["confidence"]
-                occluded = item["occluded"]
-                detections.append({
-                    "name": name,
-                    "confidence": conf,
-                    "box": xyxy,
-                    "occluded": occluded,
-                    "moved": item.get("moved", False),
-                    "grip_occluded": item.get("grip_occluded", False),
-                })
-
-                if occluded:
-                    box_color = (0, 190, 255)  # Amber when hand/object partially covers the can
-                    badge_text = f"{name} [BI CHE]"
-                else:
-                    box_color = (0, 230, 115)  # Emerald Green
-                    badge_text = f"{name} ({conf*100:.0f}%)"
-
-                cv2.rectangle(frame, (xyxy[0], xyxy[1]), (xyxy[2], xyxy[3]), box_color, 2)
-                draw_badge(frame, badge_text, xyxy[0], xyxy[1] - 6, box_color, (0, 0, 0))
-
-            # Link hands/wrists detected on Shelf Cam to active customer(s) from Person Cam
-            now_wall = time.time()
-            frame_touched_keys = set()
-            rx1_px, ry1_px = int(state.shelf_roi[0] * fw), int(state.shelf_roi[1] * fh)
-            rx2_px, ry2_px = int(state.shelf_roi[2] * fw), int(state.shelf_roi[3] * fh)
-            if current_dual_cam and last_shelf_hands:
-                for wx, wy, linked_cid, disp in last_shelf_hands:
-                    cv2.circle(frame, (wx, wy), 7, (0, 215, 255), -1)
-                    touched_name = None
-                    held_name = None
-                    best_dist = float("inf")
-                    for det_item in detections:
-                        bx1, by1, bx2, by2 = det_item["box"]
-                        pad_x = min(22, max(10, int(0.18 * (bx2 - bx1))))
-                        pad_y = min(20, max(10, int(0.14 * (by2 - by1))))
-                        if (bx1 - pad_x) <= wx <= (bx2 + pad_x) and (by1 - pad_y) <= wy <= (by2 + pad_y):
-                            cx = 0.5 * (bx1 + bx2)
-                            cy = 0.5 * (by1 + by2)
-                            dist = (wx - cx) ** 2 + (wy - cy) ** 2
-                            if dist < best_dist:
-                                best_dist = dist
-                                touched_name = det_item["name"]
-                                if det_item.get("moved") or det_item.get("grip_occluded"):
-                                    held_name = det_item["name"]
-                                else:
-                                    held_name = None
-                    if held_name:
-                        wrist_badge = f"Tay {disp} -> CAM {held_name}"
-                        badge_bg = (0, 215, 255)
-                    elif touched_name:
-                        wrist_badge = f"Tay {disp} (gan {touched_name})"
-                        badge_bg = (180, 180, 180)
-                    else:
-                        wrist_badge = f"Tay {disp}"
-                        badge_bg = (0, 215, 255)
-                    draw_badge(frame, wrist_badge, wx + 8, wy - 6, badge_bg, (15, 15, 15))
-                    if held_name and linked_cid:
-                        frame_touched_keys.add((linked_cid, held_name))
-                    if linked_cid and (held_name or (rx1_px <= wx <= rx2_px and ry1_px <= wy <= ry2_px)):
-                        ev_prod = held_name or touched_name or ""
-                        ev_kind = "pickup" if held_name else "reach"
-                        pickup_memory = [
-                            pm for pm in pickup_memory
-                            if not (pm["customer_id"] == linked_cid and pm["product"] == ev_prod and pm["event_type"] == ev_kind)
-                        ]
-                        pickup_memory.insert(0, {
-                            "customer_id": linked_cid,
-                            "display_name": labels_map.get(linked_cid),
-                            "product": ev_prod,
-                            "event_type": ev_kind,
-                            "ts": now_wall,
-                        })
-
-            if current_dual_cam:
-                updated_holds = update_hold_state(
-                    now_wall, hand_ran, frame_touched_keys, hold_candidates, active_holds, labels_map
-                )
-                for uh in updated_holds:
-                    pickup_memory = [
-                        pm for pm in pickup_memory
-                        if not (pm["customer_id"] == uh["customer_id"] and pm["product"] == uh["product"] and pm["event_type"] == "confirmed_hold")
-                    ]
-                    pickup_memory.insert(0, {
-                        "customer_id": uh["customer_id"],
-                        "display_name": uh.get("display_name"),
-                        "product": uh["product"],
-                        "event_type": "confirmed_hold",
-                        "ts": now_wall,
-                    })
-                pickup_memory = [pm for pm in pickup_memory if (now_wall - pm["ts"]) <= 12.0][:15]
-                with state.lock:
-                    state.recent_interactions = updated_holds
-                    state.recent_pickup_events = list(pickup_memory)
-            elif active_holds or pickup_memory:
-                hold_candidates.clear()
-                active_holds.clear()
-                pickup_memory.clear()
-                with state.lock:
-                    state.recent_interactions = []
-                    state.recent_pickup_events = []
+        # Draw linked shelf wrists/hands
+        for wx, wy, _linked_cid, disp in hands:
+            cv2.circle(frame, (wx, wy), 7, (0, 215, 255), -1)
+            touched_name = None
+            held_name = None
+            best_dist = float("inf")
+            for det_item in detections:
+                bx1, by1, bx2, by2 = det_item["box"]
+                pad_x = min(22, max(10, int(0.18 * (bx2 - bx1))))
+                pad_y = min(20, max(10, int(0.14 * (by2 - by1))))
+                if (bx1 - pad_x) <= wx <= (bx2 + pad_x) and (by1 - pad_y) <= wy <= (by2 + pad_y):
+                    cx = 0.5 * (bx1 + bx2)
+                    cy = 0.5 * (by1 + by2)
+                    dist = (wx - cx) ** 2 + (wy - cy) ** 2
+                    if dist < best_dist:
+                        best_dist = dist
+                        touched_name = det_item["name"]
+                        held_name = det_item["name"] if (det_item.get("moved") or det_item.get("grip_occluded")) else None
+            if held_name:
+                wrist_badge = f"Tay {disp} -> CAM {held_name}"
+                badge_bg = (0, 215, 255)
+            elif touched_name:
+                wrist_badge = f"Tay {disp} (gan {touched_name})"
+                badge_bg = (180, 180, 180)
+            else:
+                wrist_badge = f"Tay {disp}"
+                badge_bg = (0, 215, 255)
+            draw_badge(frame, wrist_badge, wx + 8, wy - 6, badge_bg, (15, 15, 15))
 
         # Draw Shelf ROI guideline
         rx1 = int(state.shelf_roi[0] * fw)
@@ -1404,37 +1818,33 @@ def camera_inference_loop():
         ry2 = int(state.shelf_roi[3] * fh)
         cv2.rectangle(frame, (rx1, ry1), (rx2, ry2), (255, 140, 0), 1, cv2.LINE_AA)
         cv2.putText(frame, "VUNG KE HANG (SHELF ROI)", (rx1 + 5, ry1 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 140, 0), 1)
-        if current_dual_cam:
+        if is_dual:
             active_names = [
                 _ascii_label(c['display_name']) if c.get("display_name") else f"Khach {c['customer_id']}"
-                for c in last_customers_present if c.get("customer_id")
+                for c in customers_present if c.get("customer_id")
             ]
             if active_names:
                 draw_badge(frame, "Lien ket Cam Nguoi: " + ", ".join(active_names), 10, fh - 12, (35, 160, 80), (255, 255, 255))
 
-        # FPS calculation (skip initial CUDA warmup spikes > 1.0s)
+        # Accurate sliding-window FPS calculation
         now = time.perf_counter()
-        dt = now - last_time
-        last_time = now
-        if 0 < dt < 1.0:
-            current_fps = 1.0 / dt
-            fps_history.append(current_fps)
-            if len(fps_history) > 20:
-                fps_history.pop(0)
-            avg_fps = sum(fps_history) / len(fps_history)
-        else:
-            avg_fps = sum(fps_history) / len(fps_history) if fps_history else 0.0
+        fps_history.append(now)
+        if len(fps_history) > 25:
+            fps_history.pop(0)
+        span_s = (fps_history[-1] - fps_history[0]) if len(fps_history) >= 2 else 0.0
+        avg_fps = ((len(fps_history) - 1) / span_s) if span_s > 0.05 else 0.0
 
-        # Draw Top HUD
         draw_hud(frame, avg_fps, len(detections), customer_present, state.device, current_source)
+        encode_and_store_frame(frame, detections, customer_present, avg_fps, customer_count, customers_present)
 
-        # Store latest frame as JPEG
-        encode_and_store_frame(frame, detections, customer_present, avg_fps, customer_count, last_customers_present)
-
-    if cap:
+    if cap is not None:
         cap.release()
-    if cap_person:
-        cap_person.release()
+        with cam_coord_lock:
+            cam_owner["shelf"] = None
+    shelf_ai_slot.wake()
+    shelf_hand_slot.wake()
+    person_ai_slot.wake()
+    reid_slot.wake()
     print("[AI Vision] Pipeline stopped.", flush=True)
 
 def draw_badge(img, text, x, y, bg_color, text_color):
@@ -1474,10 +1884,11 @@ def draw_person_hud(frame, fps, customer_count, device, source):
 def encode_and_store_person_frame(frame, fps, resolution):
     ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
     if ok:
-        with state.person_frame_cond:
-            state.last_person_frame_jpeg = buf.tobytes()
+        with state.lock:
             state.person_fps = round(fps, 1)
             state.person_resolution = resolution
+        with state.person_frame_cond:
+            state.last_person_frame_jpeg = buf.tobytes()
             state.person_frame_counter += 1
             state.person_frame_cond.notify_all()
 
@@ -1485,13 +1896,14 @@ def encode_and_store_person_frame(frame, fps, resolution):
 def encode_and_store_frame(frame, detections, customer_present, fps, customer_count=0, customers_present=None):
     ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
     if ok:
-        with state.frame_cond:
-            state.last_frame_jpeg = buf.tobytes()
+        with state.lock:
             state.detections = detections
             state.customer_detected = customer_present
             state.customer_count = customer_count
             state.customers_present = list(customers_present) if customers_present else []
             state.fps = round(fps, 1)
+        with state.frame_cond:
+            state.last_frame_jpeg = buf.tobytes()
             state.frame_counter += 1
             state.frame_cond.notify_all()
 
@@ -1568,13 +1980,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
 
         elif self.path in ('/snapshot', '/frame.jpg'):
-            with state.lock:
+            with state.shelf_frame_lock:
                 jpeg_bytes = state.last_frame_jpeg
             self._send_jpeg_snapshot(jpeg_bytes)
             return
 
         elif self.path == '/snapshot_person':
-            with state.lock:
+            with state.person_frame_lock:
                 jpeg_bytes = state.last_person_frame_jpeg
             self._send_jpeg_snapshot(jpeg_bytes)
             return
@@ -1590,6 +2002,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "running": state.running,
                     "fps": state.fps,
                     "person_fps": state.person_fps,
+                    "ai_prod_fps": state.ai_prod_fps,
+                    "ai_person_fps": state.ai_person_fps,
                     "resolution": state.resolution,
                     "person_resolution": state.person_resolution,
                     "device": state.device,

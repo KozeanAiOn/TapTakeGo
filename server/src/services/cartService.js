@@ -590,6 +590,8 @@ export async function handleAbsoluteWeightReading({
   slotId,
   weight,
   pcs = null,
+  factor = null,
+  unitWeight: sensorUnitWeight = null,
   stable = true,
   userId = null,
   autoCart = true,
@@ -676,10 +678,18 @@ export async function handleAbsoluteWeightReading({
   }
 
   const prevReading = latestSensorReadings.get(cleanSlotId);
+  const parsedFactor = factor !== null && factor !== undefined && !Number.isNaN(Number(factor))
+    ? Math.round(Number(factor) * 100) / 100
+    : (prevReading?.factor ?? null);
+  const parsedUnitWeight = sensorUnitWeight !== null && sensorUnitWeight !== undefined && !Number.isNaN(Number(sensorUnitWeight))
+    ? Math.round(Number(sensorUnitWeight) * 10) / 10
+    : (prevReading?.unit_weight ?? null);
   const telemetry = {
     slot_id: cleanSlotId,
     weight: measuredWeight,
     pcs: parsedPcs,
+    factor: parsedFactor,
+    unit_weight: parsedUnitWeight,
     stable: isStable,
     offline: false,
     updated_at: now
@@ -690,6 +700,7 @@ export async function handleAbsoluteWeightReading({
     !prevReading ||
     Math.abs(measuredWeight - prevReading.weight) >= 0.2 ||
     prevReading.stable !== isStable ||
+    prevReading.factor !== parsedFactor ||
     Date.now() - new Date(prevReading.updated_at).getTime() >= 3000;
 
   if (shouldBroadcastTelemetry) {

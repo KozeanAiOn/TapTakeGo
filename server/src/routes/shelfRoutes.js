@@ -8,6 +8,7 @@ import {
   reportDeviceHealth,
   getSystemHealth
 } from '../services/cartService.js';
+import { sendScaleCommandViaMQTT, getLastScaleAck } from '../services/mqttService.js';
 
 const router = express.Router();
 
@@ -20,6 +21,8 @@ async function handleSensorReadingRequest(req, res) {
     weight_grams,
     pcs,
     stable,
+    factor,
+    unit_weight,
     user_id,
     auto_cart,
     event_id,
@@ -43,6 +46,8 @@ async function handleSensorReadingRequest(req, res) {
     weight: resolvedWeight,
     pcs,
     stable,
+    factor,
+    unitWeight: unit_weight,
     userId: user_id || null,
     autoCart: auto_cart !== false,
     eventId: eventId ?? event_id ?? null,
@@ -68,6 +73,127 @@ router.get('/health', (req, res) => {
   res.json({
     success: true,
     ...getSystemHealth()
+  });
+});
+
+// Send remote calibration / tare / factor command to an ESP32 Loadcell scale over MQTT
+router.post('/:slotId/command', requireAdmin, async (req, res) => {
+  const cleanSlotId = String(req.params.slotId || '').trim().toUpperCase();
+  if (!cleanSlotId || !/^[A-Z0-9_-]{2,24}$/.test(cleanSlotId)) {
+    return res.status(400).json({ success: false, message: 'Mã cân (slotId) không hợp lệ!' });
+  }
+
+  const { action = '', grams, factor, cmd, sync_unit_weight = false } = req.body || {};
+  const cleanAction = String(action || '').trim().toLowerCase();
+  let resolvedCmd = '';
+
+  if (cleanAction === 'tare') {
+    resolvedCmd = 't';
+  } else if (cleanAction === 'calibrate') {
+    const g = Number(grams);
+    if (!Number.isFinite(g) || g <= 0 || g > 50000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Khối lượng vật mẫu (gram) phải lớn hơn 0 và tối đa 50.000g!'
+      });
+    }
+    resolvedCmd = `c ${Number(g.toFixed(2))}`;
+  } else if (cleanAction === 'set_factor') {
+    const f = Number(factor);
+    if (!Number.isFinite(f) || Math.abs(f) < 50 || Math.abs(f) > 100000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Hệ số hiệu chuẩn phải có trị tuyệt đối từ 50 đến 100.000!'
+      });
+    }
+    resolvedCmd = `cal ${Number(f.toFixed(2))}`;
+  } else if (cleanAction === 'set_unit') {
+    const g = Number(grams);
+    if (!Number.isFinite(g) || g <= 0 || g > 50000) {
+      return res.status(400).json({ success: false, message: 'Khối lượng mẫu 1 món phải lớn hơn 0g!' });
+    }
+    resolvedCmd = `u ${Number(g.toFixed(2))}`;
+  } else if (cleanAction === 'reset') {
+    resolvedCmd = 'r';
+  } else if (cleanAction === 'info') {
+    resolvedCmd = 'i';
+  } else if (typeof cmd === 'string' && cmd.trim()) {
+    const trimmed = cmd.trim();
+    if (!/^(t|r|i|(?:c|cal|factor|u|unit)\s+-?\d+(?:\.\d+)?)$/i.test(trimmed)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Lệnh không hợp lệ! Chỉ hỗ trợ: t, c <gram>, cal <he_so>, u <gram>, r, i.'
+      });
+    }
+    resolvedCmd = trimmed;
+  } else {
+    return res.status(400).json({ success: false, message: 'Thiếu hành động hiệu chỉnh (tare / calibrate / set_factor / reset).' });
+  }
+
+  const result = await sendScaleCommandViaMQTT(cleanSlotId, resolvedCmd, { timeoutMs: 2200 });
+  if (!result.sent) {
+    return res.status(503).json({
+      success: false,
+      slot_id: cleanSlotId,
+      command: resolvedCmd,
+      message: result.error || 'Không gửi được lệnh MQTT xuống cân!'
+    });
+  }
+
+  // Keep slot's stored baseline synced when ESP32 confirms tare / calibration so it doesn't trigger phantom cart deltas
+  const slot = store.data.shelfSlots.find((s) => s.slot_id === cleanSlotId);
+  if (slot && result.acked && result.ack?.ok) {
+    const prod = store.data.products.find((p) => p._id === slot.product_id) || null;
+    if (cleanAction === 'tare') {
+      slot.current_total_weight = 0;
+      slot.last_stable_weight = 0;
+      slot.last_updated = new Date().toISOString();
+      store.saveDataDebounced(300);
+      emitRealtime('shelf_updated', { slot, product: prod });
+    } else if (cleanAction === 'calibrate') {
+      const g = Number(grams);
+      slot.current_total_weight = g;
+      slot.last_stable_weight = g;
+      if (sync_unit_weight) {
+        slot.expected_unit_weight = g;
+        if (prod) prod.weight_per_unit = g;
+      }
+      slot.last_updated = new Date().toISOString();
+      store.saveDataDebounced(300);
+      emitRealtime('shelf_updated', { slot, product: prod });
+    } else if (cleanAction === 'set_unit' && sync_unit_weight) {
+      const g = Number(grams);
+      slot.expected_unit_weight = g;
+      if (prod) prod.weight_per_unit = g;
+      slot.last_updated = new Date().toISOString();
+      store.saveDataDebounced(300);
+      emitRealtime('shelf_updated', { slot, product: prod });
+    }
+  }
+
+  if (result.acked) {
+    const ok = Boolean(result.ack?.ok);
+    return res.status(ok ? 200 : 400).json({
+      success: ok,
+      sent: true,
+      acked: true,
+      slot_id: cleanSlotId,
+      command: resolvedCmd,
+      topic: result.topic,
+      ack: result.ack,
+      message: result.ack?.message || (ok ? `Cân ${cleanSlotId} đã thực thi "${resolvedCmd}" thành công!` : `Cân ${cleanSlotId} báo lỗi khi thực thi "${resolvedCmd}".`)
+    });
+  }
+
+  return res.json({
+    success: true,
+    sent: true,
+    acked: false,
+    slot_id: cleanSlotId,
+    command: resolvedCmd,
+    topic: result.topic,
+    ack: getLastScaleAck(cleanSlotId),
+    message: `Đã gửi lệnh "${resolvedCmd}" qua MQTT tới ${cleanSlotId}, nhưng chưa nhận phản hồi từ ESP32 (hãy kiểm tra cân đang online Wi-Fi và đã nạp firmware bản hỗ trợ hiệu chỉnh từ Web).`
   });
 });
 
@@ -103,7 +229,7 @@ router.get('/', (req, res) => {
     physicalShelves: store.data.physicalShelves || [
       {
         id: 'SHELF_01',
-        name: 'Kệ Hàng Số 1 (Gian Trưng Bày Chính)',
+        name: 'Kệ Hàng Số 1',
         description: 'Kệ 3 tầng x 3 ô (9 vị trí cảm biến cân)',
         rows: 3,
         cols: 3
@@ -118,7 +244,7 @@ router.get('/physical', (req, res) => {
     store.data.physicalShelves = [
       {
         id: 'SHELF_01',
-        name: 'Kệ Hàng Số 1 (Gian Trưng Bày Chính)',
+        name: 'Kệ Hàng Số 1',
         description: 'Kệ 3 tầng x 3 ô (9 vị trí cảm biến cân)',
         rows: 3,
         cols: 3

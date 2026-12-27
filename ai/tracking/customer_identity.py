@@ -167,7 +167,7 @@ class CustomerIdentityManager:
         for track, p in current.items():
             f = features[track]
             cid = self.bindings.get(track)
-            if track in blocked or not p.quality or p.confidence < 0.55 or f is None:
+            if track in blocked or not p.quality or p.confidence < 0.40 or f is None:
                 reason = 'occluded_or_invalid' if track in blocked else 'weak_image'
                 evidence = self.pending.get(track)
                 if track in blocked or evidence is None or now-evidence.last > self.max_gap:
@@ -229,7 +229,10 @@ class CustomerIdentityManager:
             c.last_seen, c.box = now, current[track].box
             c.last_track = track
             if learn:
-                c.recent = normalize(0.85*c.recent + 0.15*f)
+                if c.recent is not None and c.recent.shape == f.shape:
+                    c.recent = normalize(0.85*c.recent + 0.15*f)
+                else:
+                    c.recent = f.copy()
                 c.latest = f.copy()
             if learn and now-c.last_sample >= 0.3:
                 c.add_view(f)

@@ -36,9 +36,11 @@ const char* WIFI_SSID     = "Minh Hien";    // <-- Tên WiFi của bạn
 const char* WIFI_PASSWORD = "Khongbiet";    // <-- Mật khẩu WiFi của bạn
 
 // Địa chỉ IP của máy tính đang chạy Backend Tap Take Go Server
-const char* MQTT_SERVER   = "192.168.1.184"; // <-- IP máy tính của bạn (cổng 1883)
-const int   MQTT_PORT     = 1883;
-const char* MQTT_TOPIC    = "store/sensor/weight";
+const char* MQTT_SERVER     = "192.168.1.184"; // <-- IP máy tính của bạn (cổng 1883)
+const int   MQTT_PORT       = 1883;
+const char* MQTT_TOPIC      = "store/sensor/weight";
+const char* MQTT_CMD_PREFIX = "store/sensor/cmd/";
+const char* MQTT_ACK_TOPIC  = "store/sensor/ack";
 
 // Chân nối mạch HX711
 const int HX711_DT_PIN  = 16;
@@ -357,17 +359,19 @@ void ensureMQTTConnected() {
 
   if (mqttClient.connect(clientId.c_str())) {
     Serial.println("[MQTT] Connected successfully! Ready to stream real-time data.");
+    String cmdTopic = String(MQTT_CMD_PREFIX) + SLOT_ID;
+    mqttClient.subscribe(cmdTopic.c_str());
+    mqttClient.subscribe("store/sensor/cmd/ALL");
+    Serial.printf("[MQTT] Subscribed remote commands: %s & store/sensor/cmd/ALL\n", cmdTopic.c_str());
   } else {
     Serial.printf("[MQTT] Connection failed, rc=%d. Will retry in 2s.\n", mqttClient.state());
   }
 }
 
 // ==============================================================================
-// 6. GỬI DỮ LIỆU CÂN LÊN MQTT (< 50ms)
+// 6. GỬI DỮ LIỆU CÂN & PHẢN HỒI LỆNH LÊN MQTT (< 50ms)
 // ==============================================================================
 void publishWeightData(float weight, bool stable) {
-  if (!mqttClient.connected()) return;
-
   float dispW = (fabs(weight) < ZERO_BAND) ? 0.0f : weight;
   int pcs = 0;
   bool hasError = false;
@@ -375,73 +379,153 @@ void publishWeightData(float weight, bool stable) {
   evaluatePieces(dispW, unitWeight, pcs, hasError, errPercent);
 
   int roundedW = (int)roundf(dispW);
-  char payload[160];
+  char payload[220];
   if (hasError) {
     snprintf(payload, sizeof(payload),
-             "{\"slot_id\":\"%s\",\"weight\":%d,\"pcs\":0,\"error\":\"weight_mismatch\",\"diff_pct\":%.1f,\"stable\":%s}",
-             SLOT_ID, roundedW, errPercent, stable ? "true" : "false");
+             "{\"slot_id\":\"%s\",\"weight\":%d,\"pcs\":0,\"factor\":%.2f,\"unit_weight\":%.1f,\"error\":\"weight_mismatch\",\"diff_pct\":%.1f,\"stable\":%s}",
+             SLOT_ID, roundedW, calFactor, unitWeight, errPercent, stable ? "true" : "false");
   } else {
     snprintf(payload, sizeof(payload),
-             "{\"slot_id\":\"%s\",\"weight\":%d,\"pcs\":%d,\"stable\":%s}",
-             SLOT_ID, roundedW, pcs, stable ? "true" : "false");
+             "{\"slot_id\":\"%s\",\"weight\":%d,\"pcs\":%d,\"factor\":%.2f,\"unit_weight\":%.1f,\"stable\":%s}",
+             SLOT_ID, roundedW, pcs, calFactor, unitWeight, stable ? "true" : "false");
   }
 
-  mqttClient.publish(MQTT_TOPIC, payload);
   lastSentWeight = dispW;
   lastSentStable = stable;
   lastSendTime   = millis();
 
-  Serial.print(">> [MQTT OUT] ");
-  Serial.println(payload);
+  if (mqttClient.connected()) {
+    mqttClient.publish(MQTT_TOPIC, payload);
+    Serial.print(">> [MQTT OUT] ");
+    Serial.println(payload);
+  } else {
+    // Khi chưa có Wi-Fi/MQTT vẫn xuất JSON ra USB Serial để Web Serial đọc được
+    Serial.println(payload);
+  }
+
   if (hasError && stable) {
     Serial.printf(">> [CANH BAO] Khoi luong %dg LECH %.1f%% so voi mau %dg (Vuot nguong 10%%)!\n",
                   roundedW, errPercent, (int)roundf(unitWeight));
   }
 }
 
+void publishCommandAck(const char* cmdText, bool ok, const char* eventName, const char* message) {
+  if (!mqttClient.connected()) return;
+  char payload[384];
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"slot_id\":\"%s\",\"cmd\":\"%s\",\"ok\":%s,\"event\":\"%s\",\"factor\":%.2f,\"weight\":%.1f,\"unit_weight\":%.1f,\"message\":\"%s\"}",
+    SLOT_ID,
+    cmdText ? cmdText : "",
+    ok ? "true" : "false",
+    eventName ? eventName : "ack",
+    calFactor,
+    currentWeight,
+    unitWeight,
+    message ? message : ""
+  );
+  mqttClient.publish(MQTT_ACK_TOPIC, payload);
+  Serial.print(">> [MQTT ACK] ");
+  Serial.println(payload);
+}
+
+void showOledToast(const String& title, const String& detail, unsigned long durationMs = 1800) {
+  toastTitle = title;
+  toastDetail = detail;
+  toastExpire = millis() + durationMs;
+}
+
 // ==============================================================================
-// 7. LỆNH SERIAL HIỆU CHUẨN (Gõ qua Serial Monitor 115200 baud)
+// 7. XỬ LÝ LỆNH HIỆU CHUẨN CHUNG (Hỗ trợ CẢ USB Serial 115200 & Web MQTT từ xa!)
 // ==============================================================================
-void handleSerialCommands() {
-  if (!Serial.available()) return;
-  String cmd = Serial.readStringUntil('\n');
+void executeScaleCommand(String cmd, const char* source = "SERIAL") {
   cmd.trim();
   if (cmd.length() == 0) return;
 
-  if (cmd == "t" || cmd == "TARE" || cmd == "t1" || cmd == "t2" || cmd == "t3") {
-    // Trừ bì (về 0)
+  // Hỗ trợ nhận chuỗi JSON từ Web MQTT: {"cmd":"c 391"} hoặc {"action":"calibrate","grams":391}
+  if (cmd.startsWith("{")) {
+    int cmdKeyIdx = cmd.indexOf("\"cmd\"");
+    if (cmdKeyIdx >= 0) {
+      int colon = cmd.indexOf(':', cmdKeyIdx);
+      int q1 = cmd.indexOf('"', colon + 1);
+      int q2 = cmd.indexOf('"', q1 + 1);
+      if (q1 >= 0 && q2 > q1) {
+        cmd = cmd.substring(q1 + 1, q2);
+        cmd.trim();
+      }
+    } else if (cmd.indexOf("\"tare\"") >= 0) {
+      cmd = "t";
+    } else if (cmd.indexOf("\"reset\"") >= 0) {
+      cmd = "r";
+    } else if (cmd.indexOf("\"info\"") >= 0) {
+      cmd = "i";
+    } else if (cmd.indexOf("\"calibrate\"") >= 0) {
+      int gIdx = cmd.indexOf("\"grams\"");
+      if (gIdx >= 0) {
+        int colon = cmd.indexOf(':', gIdx);
+        float g = cmd.substring(colon + 1).toFloat();
+        if (g > 0) cmd = String("c ") + String(g, 2);
+      }
+    } else if (cmd.indexOf("\"set_factor\"") >= 0) {
+      int fIdx = cmd.indexOf("\"factor\"");
+      if (fIdx >= 0) {
+        int colon = cmd.indexOf(':', fIdx);
+        float f = cmd.substring(colon + 1).toFloat();
+        if (fabs(f) >= 50.0f) cmd = String("cal ") + String(f, 2);
+      }
+    } else if (cmd.indexOf("\"set_unit\"") >= 0) {
+      int gIdx = cmd.indexOf("\"grams\"");
+      if (gIdx >= 0) {
+        int colon = cmd.indexOf(':', gIdx);
+        float g = cmd.substring(colon + 1).toFloat();
+        if (g > 0) cmd = String("u ") + String(g, 2);
+      }
+    }
+  }
+
+  Serial.printf(">> [CMD %s] %s\n", source, cmd.c_str());
+
+  if (cmd == "t" || cmd == "TARE" || cmd == "tare" || cmd == "t1" || cmd == "t2" || cmd == "t3") {
+    // Trừ bì (về 0g)
     if (hxReady) {
-      scale.wait_ready_timeout(500);
-      scale.tare(5);
-      currentWeight = 0;
+      scale.wait_ready_timeout(600);
+      scale.tare(8);
+      currentWeight = 0.0f;
       winCount = 0;
+      isStable = true;
+      showOledToast("DA TRU BI:", "0 g", 1600);
       Serial.printf("{\"event\":\"tare_ok\",\"slot_id\":\"%s\"}\n", SLOT_ID);
       publishWeightData(0.0f, true);
+      publishCommandAck(cmd.c_str(), true, "tare_ok", "Da tru bi can ve 0g thanh cong!");
     } else {
       Serial.println("{\"error\":\"hx711_not_ready\"}");
+      publishCommandAck(cmd.c_str(), false, "hx711_not_ready", "Cam bien HX711 chua san sang! Kiem tra day noi.");
     }
-  } else if (cmd.startsWith("c ") || cmd.startsWith("c1 ") || cmd.startsWith("c2 ") || cmd.startsWith("c3 ")) {
-    // Hiệu chuẩn thông minh: c 391, c 48...
+  } else if (cmd.startsWith("c ") || cmd.startsWith("C ") || cmd.startsWith("c1 ") || cmd.startsWith("c2 ") || cmd.startsWith("c3 ")) {
+    // Hiệu chuẩn thông minh: c 391, c 48, c 500...
     int spaceIdx = cmd.indexOf(' ');
     float knownGrams = cmd.substring(spaceIdx + 1).toFloat();
-    if (knownGrams > 0 && hxReady) {
+    if (knownGrams > 0.0f && hxReady) {
       float calculatedFactor = 0.0f;
 
-      // ƯU TIÊN 1: Nếu trên bàn cân đang có vật hiển thị (> 5g) và calFactor hợp lệ,
+      // ƯU TIÊN 1: Nếu trên bàn cân đang có vật hiển thị (>= 5g) và calFactor hợp lệ,
       // tính trực tiếp theo tỷ lệ co giãn để đưa về đúng knownGrams ngay lập tức!
-      if (fabs(currentWeight) >= 5.0f && calFactor >= 50.0f) {
+      if (fabs(currentWeight) >= 5.0f && fabs(calFactor) >= 50.0f) {
         calculatedFactor = calFactor * (currentWeight / knownGrams);
         Serial.printf(">> [CALIB RATIO] Cu: %.1fg (factor %.2f) -> Moi: %.1fg => Factor moi: %.2f\n",
                       currentWeight, calFactor, knownGrams, calculatedFactor);
       } else {
-        // ƯU TIÊN 2: Đọc trực tiếp ADC từ cảm biến với số mẫu nhỏ (3 mẫu) để không bị timeout
-        scale.wait_ready_timeout(600);
-        float rawVal = scale.get_value(3);
+        // ƯU TIÊN 2: Đọc trực tiếp ADC từ cảm biến với 5 mẫu để tính chính xác
+        scale.wait_ready_timeout(800);
+        float rawVal = scale.get_value(5);
         calculatedFactor = rawVal / knownGrams;
       }
 
       if (fabs(calculatedFactor) < 50.0f || isnan(calculatedFactor) || isinf(calculatedFactor)) {
-        Serial.println("{\"error\":\"He so khong hop le! Hay nhac vat ra -> go 't' -> dat vat 391g len -> go 'c 391'\"}");
+        Serial.println("{\"error\":\"He so khong hop le! Hay nhac vat ra -> go 't' -> dat vat len -> go 'c <gram>'\"}");
+        showOledToast("LOI HIEU CHUAN!", "Dat vat len!", 1800);
+        publishCommandAck(cmd.c_str(), false, "calib_error", "He so khong hop le! Hay nhac vat ra -> Tru bi 0g -> Dat vat mau len -> Bam Hieu chinh.");
         return;
       }
 
@@ -453,49 +537,91 @@ void handleSerialCommands() {
       unitWeight = knownGrams;
       prefs.putFloat("unit_w", unitWeight);
 
-      Serial.printf("{\"event\":\"calib_ok\",\"slot_id\":\"%s\",\"factor\":%.2f,\"weight\":%.1f}\n", SLOT_ID, calFactor, knownGrams);
       currentWeight = knownGrams;
       winCount = 0;
+      isStable = true;
+      showOledToast("DA HIEU CHUAN:", String((int)roundf(knownGrams)) + " g", 2000);
+      Serial.printf("{\"event\":\"calib_ok\",\"slot_id\":\"%s\",\"factor\":%.2f,\"weight\":%.1f}\n", SLOT_ID, calFactor, knownGrams);
       publishWeightData(knownGrams, true);
+
+      char msgBuf[128];
+      snprintf(msgBuf, sizeof(msgBuf), "Hieu chuan %.1fg thanh cong! He so moi: %.2f", knownGrams, calFactor);
+      publishCommandAck(cmd.c_str(), true, "calib_ok", msgBuf);
+    } else if (!hxReady) {
+      Serial.println("{\"error\":\"hx711_not_ready\"}");
+      publishCommandAck(cmd.c_str(), false, "hx711_not_ready", "Cam bien HX711 chua san sang!");
     } else {
       Serial.println("{\"error\":\"invalid_weight_parameter\"}");
+      publishCommandAck(cmd.c_str(), false, "invalid_param", "Khoi luong mau phai lon hon 0g!");
     }
   } else if (cmd.startsWith("cal ") || cmd.startsWith("factor ")) {
-    // Đặt thẳng hệ số hiệu chuẩn: ví dụ "cal 423.0"
+    // Đặt thẳng hệ số hiệu chuẩn: ví dụ "cal 423.0" hoặc "cal -423.0"
     int spaceIdx = cmd.indexOf(' ');
     float newFac = cmd.substring(spaceIdx + 1).toFloat();
-    if (newFac >= 50.0f) {
+    if (fabs(newFac) >= 50.0f) {
       calFactor = newFac;
       scale.set_scale(calFactor);
       prefs.putFloat("cal", calFactor);
-      Serial.printf("{\"event\":\"cal_factor_set\",\"factor\":%.2f}\n", calFactor);
       winCount = 0;
+      showOledToast("HE SO MOI:", String(calFactor, 1), 1800);
+      Serial.printf("{\"event\":\"cal_factor_set\",\"factor\":%.2f}\n", calFactor);
+      char msgBuf[96];
+      snprintf(msgBuf, sizeof(msgBuf), "Da dat he so hieu chuan: %.2f", calFactor);
+      publishCommandAck(cmd.c_str(), true, "cal_factor_set", msgBuf);
+    } else {
+      publishCommandAck(cmd.c_str(), false, "invalid_factor", "He so hieu chuan phai co tri tuyet doi >= 50.");
     }
   } else if (cmd.startsWith("u ") || cmd.startsWith("unit ")) {
-    // Đặt khối lượng mẫu qua Serial: ví dụ gõ "u 48"
+    // Đặt khối lượng mẫu: ví dụ "u 391"
     int spaceIdx = cmd.indexOf(' ');
     float newUnit = cmd.substring(spaceIdx + 1).toFloat();
-    if (newUnit > 0) {
+    if (newUnit > 0.0f) {
       unitWeight = newUnit;
       prefs.putFloat("unit_w", unitWeight);
+      showOledToast("DA LUU MAU:", String((int)roundf(unitWeight)) + " g", 1600);
       Serial.printf("{\"event\":\"unit_weight_updated\",\"unit_weight\":%.1f}\n", unitWeight);
+      char msgBuf[96];
+      snprintf(msgBuf, sizeof(msgBuf), "Da luu khoi luong mau 1 mon: %.1fg", unitWeight);
+      publishCommandAck(cmd.c_str(), true, "unit_weight_updated", msgBuf);
+    } else {
+      publishCommandAck(cmd.c_str(), false, "invalid_param", "Khoi luong mau phai > 0g.");
     }
-  } else if (cmd == "r") {
+  } else if (cmd == "r" || cmd == "reset") {
     // Reset về mặc định 420.0
     calFactor = DEFAULT_CAL_FACTOR;
     scale.set_scale(calFactor);
     prefs.putFloat("cal", calFactor);
-    currentWeight = 0;
+    currentWeight = 0.0f;
     winCount = 0;
+    showOledToast("RESET HE SO:", "420.0", 1600);
     Serial.println("{\"event\":\"reset_calib_default\",\"factor\":420.0}");
     publishWeightData(0.0f, true);
-  } else if (cmd == "i") {
+    publishCommandAck(cmd.c_str(), true, "reset_calib_default", "Da dat lai he so hieu chuan ve mac dinh 420.0.");
+  } else if (cmd == "i" || cmd == "info") {
     // In thông tin trạng thái
     Serial.printf("[INFO] Slot: %s | Weight: %dg | UnitWeight: %dg | Mode: %s | Factor: %.2f | WiFi: %s | MQTT: %s\n",
                   SLOT_ID, (int)roundf(currentWeight), (int)roundf(unitWeight), screenMode == 0 ? "K.LUONG" : "SO LUONG", calFactor,
                   WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "DISCONNECTED",
                   mqttClient.connected() ? "CONNECTED" : "OFFLINE");
+    publishCommandAck("i", true, "info", "ESP32 san sang.");
+  } else {
+    publishCommandAck(cmd.c_str(), false, "unknown_cmd", "Lenh khong ho tro. Dung: t, c <g>, cal <he_so>, u <g>, r");
   }
+}
+
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  msg.reserve(length + 1);
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  executeScaleCommand(msg, "MQTT");
+}
+
+void handleSerialCommands() {
+  if (!Serial.available()) return;
+  String cmd = Serial.readStringUntil('\n');
+  executeScaleCommand(cmd, "SERIAL");
 }
 
 // ==============================================================================
@@ -545,10 +671,11 @@ void setup() {
     Serial.println("[HX711] Sensor NOT DETECTED! Please check wiring.");
   }
 
-  // 5. Kết nối WiFi & MQTT
+  // 5. Kết nối WiFi & MQTT (hỗ trợ nhận lệnh hiệu chỉnh từ xa từ Web Quản trị)
   setupWiFi();
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
-  mqttClient.setBufferSize(256);
+  mqttClient.setCallback(mqttCallback);
+  mqttClient.setBufferSize(512);
   espClient.setTimeout(1);
 }
 

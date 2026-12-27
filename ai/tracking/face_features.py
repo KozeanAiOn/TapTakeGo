@@ -5,7 +5,7 @@ from customer_identity import normalize, valid_box
 
 
 def face_owner(face, people):
-    """Only accept a face contained in exactly one person's upper body."""
+    """Accept a face contained in exactly one person's upper/close-up box."""
     x, y, w, h = map(float, face[:4])
     cx, cy = x+w/2, y+h/2
     owners = []
@@ -14,7 +14,8 @@ def face_owner(face, people):
             continue
         a, b, c, d = p.box
         intersection = max(0, min(x+w,c)-max(x,a))*max(0,min(y+h,d)-max(y,b))
-        if a <= cx <= c and b <= cy <= b+0.6*(d-b) and intersection/max(1,w*h) >= 0.8:
+        # Allow close-up head/face boxes (where shoulders are clipped at bottom edge) up to 0.80 of box height
+        if a <= cx <= c and b <= cy <= b+0.80*(d-b) and intersection/max(1,w*h) >= 0.70:
             owners.append(p.track)
     return owners[0] if len(owners) == 1 else None
 
@@ -41,7 +42,7 @@ class FaceFeatures:
         if not people:
             return []
         height, width = frame.shape[:2]
-        scale = min(1.0, 640/max(height,width))
+        scale = min(1.0, 480/max(height,width))
         small = cv2.resize(frame, (round(width*scale), round(height*scale)))
         self.detector.setInputSize((small.shape[1], small.shape[0]))
         _, faces = self.detector.detect(small)
@@ -52,7 +53,7 @@ class FaceFeatures:
             face = detected.copy()
             face[:14] /= scale
             # Stable landmarks and sufficient original resolution for recognition.
-            if min(face[2:4]) < 55 or np.linalg.norm(face[4:6]-face[6:8]) < 16:
+            if min(face[2:4]) < 36 or np.linalg.norm(face[4:6]-face[6:8]) < 12:
                 continue
             owner = face_owner(face, people)
             if owner is not None:

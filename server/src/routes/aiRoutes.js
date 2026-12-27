@@ -45,7 +45,7 @@ let aiConfig = {
   person_flip_v: Boolean(store.data.aiState.person_flip_v ?? false),
   device: '0',
   mode: 'both', // 'both', 'products', 'person'
-  conf: 0.35,
+  conf: 0.30,
   imgsz: 640,
   product_imgsz: 640
 };
