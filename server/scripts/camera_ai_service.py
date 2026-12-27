@@ -1089,6 +1089,44 @@ def dedup_cross_class(raw_dets, iou_thresh=0.72):
     return kept
 
 
+def verify_monster_variant(raw_hd, x1_hd, y1_hd, x2_hd, y2_hd, pred_name):
+    """Physics-based HSV brightness/color safeguard separating jet-black Monster from white/silver Monster_Zero."""
+    if pred_name not in ("Monster", "Monster_Zero"):
+        return pred_name
+    rh, rw = raw_hd.shape[:2]
+    bx1 = max(0, min(rw - 1, int(x1_hd)))
+    by1 = max(0, min(rh - 1, int(y1_hd)))
+    bx2 = max(bx1 + 1, min(rw, int(x2_hd)))
+    by2 = max(by1 + 1, min(rh, int(y2_hd)))
+    ch, cw = by2 - by1, bx2 - bx1
+    if ch < 20 or cw < 12:
+        return pred_name
+
+    # Focus on inner can body (exclude transparent acrylic background margins)
+    iy1 = by1 + int(ch * 0.15)
+    iy2 = by1 + int(ch * 0.85)
+    ix1 = bx1 + int(cw * 0.18)
+    ix2 = bx1 + int(cw * 0.82)
+    inner = raw_hd[iy1:iy2, ix1:ix2]
+    if inner.size == 0:
+        return pred_name
+
+    hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
+    v = hsv[:, :, 2]
+    s = hsv[:, :, 1]
+    h = hsv[:, :, 0]
+    med_v = float(np.median(v))
+    dark_pct = float(np.mean(v < 55)) * 100.0
+    green_pct = float(np.mean((h >= 35) & (h <= 85) & (s >= 55) & (v >= 40))) * 100.0
+
+    # A jet-black Monster can has >=35% dark pixels (or bright green claw); backlit white Monster_Zero has <15% dark pixels and 0% green
+    if pred_name == "Monster" and dark_pct < 18.0 and green_pct < 0.8 and med_v >= 65.0:
+        return "Monster_Zero"
+    if pred_name == "Monster_Zero" and ((dark_pct > 35.0 and med_v < 58.0) or (dark_pct > 28.0 and green_pct >= 2.0)):
+        return "Monster"
+    return pred_name
+
+
 def camera_inference_loop():
     """Decoupled multi-threaded 30+ FPS AI Vision pipeline (independent Shelf & Person stream + async GPU/CPU AI workers)."""
     print(f"[AI Vision] Initializing high-FPS ONNX/CUDA pipeline on device: {state.device}...", flush=True)
@@ -1436,6 +1474,14 @@ def camera_inference_loop():
                         cls_idx = int(box.cls[0].cpu().item())
                         conf = float(box.conf[0].cpu().item())
                         name = product_model.names.get(cls_idx, f"Product_{cls_idx}")
+                        name = verify_monster_variant(
+                            raw_hd,
+                            xyxy_c[0] + cx1,
+                            xyxy_c[1] + cy1,
+                            xyxy_c[2] + cx1,
+                            xyxy_c[3] + cy1,
+                            name,
+                        )
                         raw_dets.append({
                             "name": name,
                             "confidence": conf,

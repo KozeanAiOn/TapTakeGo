@@ -53,12 +53,14 @@ const int BTN_MODE_PIN  = 5;  // Nút D5: Chuyển đổi Màn hình (Khối lư
 // Màn hình OLED 128x64 (I2C SDA=21, SCL=22)
 #define USE_OLED true
 
-// Thông số lọc và ổn định
+// Thông số lọc, ổn định & tự chống trôi
 const float DEFAULT_CAL_FACTOR  = 420.0f; // Hệ số hiệu chuẩn mặc định
 const float DEFAULT_UNIT_WEIGHT = 48.0f;  // Khối lượng mẫu 1 món mặc định (g)
 const float ZERO_BAND           = 1.0f;   // Dưới 1g hiển thị là 0.0g
 const float STABLE_BAND         = 1.5f;   // Dao động < 1.5g coi như cân đã ổn định
 const float TOLERANCE_PERCENT   = 10.0f;  // Ngưỡng sai số cho phép: 10%
+const float AUTO_ZERO_MAX_DRIFT = 6.0f;   // Tự kéo về 0g nếu cân trống trôi nhẹ <= 6g
+const unsigned long AUTO_ZERO_HOLD_MS = 4500UL; // Ổn định 4.5s mới tự khử trôi nhẹ
 
 // ==============================================================================
 // 2. KHỞI TẠO ĐỐI TƯỢNG VÀ BIẾN TOÀN CỤC
@@ -91,18 +93,30 @@ String toastTitle = "";
 String toastDetail = "";
 unsigned long toastExpire = 0;
 
-// Bộ đệm kiểm tra độ ổn định (cửa sổ 6 mẫu ~ 400ms)
+// Bộ đệm kiểm tra độ ổn định (cửa sổ 6 mẫu ~ 400ms) + lọc trung vị 3 mẫu chặn xung nhiễu HX711
 const uint8_t WIN_SIZE = 6;
 float winSamples[WIN_SIZE];
 uint8_t winIdx = 0;
 uint8_t winCount = 0;
+float medBuf[3] = {0.0f, 0.0f, 0.0f};
+uint8_t medIdx = 0;
+uint8_t medCount = 0;
 
-// Bộ đệm thời gian gửi dữ liệu
+// Bộ đệm thời gian gửi dữ liệu & tự chống trôi điểm 0
 unsigned long lastSampleTime = 0;
 unsigned long lastSendTime   = 0;
 unsigned long lastMqttRetry  = 0;
+unsigned long driftStartMs   = 0;
+unsigned long lastCmdMs      = 0;
 float lastSentWeight = -9999.0f;
 bool  lastSentStable = false;
+
+static inline float median3(float a, float b, float c) {
+  if (a > b) { float t = a; a = b; b = t; }
+  if (b > c) { float t = b; b = c; c = t; }
+  if (a > b) { float t = a; a = b; b = t; }
+  return b;
+}
 
 // Trạng thái nút bấm chống dội (Debounce)
 bool lastBtnSave = HIGH;
@@ -456,10 +470,21 @@ void executeScaleCommand(String cmd, const char* source = "SERIAL") {
       }
     } else if (cmd.indexOf("\"tare\"") >= 0) {
       cmd = "t";
+    } else if (cmd.indexOf("\"hxreset\"") >= 0 || cmd.indexOf("\"reinit\"") >= 0) {
+      cmd = "hxreset";
+    } else if (cmd.indexOf("\"reboot\"") >= 0 || cmd.indexOf("\"restart\"") >= 0) {
+      cmd = "reboot";
     } else if (cmd.indexOf("\"reset\"") >= 0) {
       cmd = "r";
     } else if (cmd.indexOf("\"info\"") >= 0) {
       cmd = "i";
+    } else if (cmd.indexOf("\"fix_drift\"") >= 0 || cmd.indexOf("\"set_weight\"") >= 0) {
+      int gIdx = cmd.indexOf("\"grams\"");
+      if (gIdx >= 0) {
+        int colon = cmd.indexOf(':', gIdx);
+        float g = cmd.substring(colon + 1).toFloat();
+        if (g >= 0) cmd = String("w ") + String(g, 2);
+      }
     } else if (cmd.indexOf("\"calibrate\"") >= 0) {
       int gIdx = cmd.indexOf("\"grams\"");
       if (gIdx >= 0) {
@@ -485,6 +510,8 @@ void executeScaleCommand(String cmd, const char* source = "SERIAL") {
   }
 
   Serial.printf(">> [CMD %s] %s\n", source, cmd.c_str());
+  lastCmdMs = millis();
+  driftStartMs = 0;
 
   if (cmd == "t" || cmd == "TARE" || cmd == "tare" || cmd == "t1" || cmd == "t2" || cmd == "t3") {
     // Trừ bì (về 0g)
@@ -493,6 +520,7 @@ void executeScaleCommand(String cmd, const char* source = "SERIAL") {
       scale.tare(8);
       currentWeight = 0.0f;
       winCount = 0;
+      medCount = 0;
       isStable = true;
       showOledToast("DA TRU BI:", "0 g", 1600);
       Serial.printf("{\"event\":\"tare_ok\",\"slot_id\":\"%s\"}\n", SLOT_ID);
@@ -502,6 +530,66 @@ void executeScaleCommand(String cmd, const char* source = "SERIAL") {
       Serial.println("{\"error\":\"hx711_not_ready\"}");
       publishCommandAck(cmd.c_str(), false, "hx711_not_ready", "Cam bien HX711 chua san sang! Kiem tra day noi.");
     }
+  } else if (cmd == "hxreset" || cmd == "reinit") {
+    // Reset mềm chip HX711 (power_down -> power_up) + trừ bì về 0g mà không ngắt Wi-Fi/MQTT
+    scale.power_down();
+    delay(120);
+    scale.power_up();
+    delay(120);
+    scale.set_scale(calFactor);
+    if (scale.wait_ready_timeout(1200)) {
+      hxReady = true;
+      scale.tare(8);
+      currentWeight = 0.0f;
+      winCount = 0;
+      medCount = 0;
+      isStable = true;
+      showOledToast("RESET HX711:", "0 g OK", 1800);
+      Serial.printf("{\"event\":\"hxreset_ok\",\"slot_id\":\"%s\"}\n", SLOT_ID);
+      publishWeightData(0.0f, true);
+      publishCommandAck(cmd.c_str(), true, "hxreset_ok", "Da reset chip HX711 va tru bi ve 0g thanh cong!");
+    } else {
+      hxReady = false;
+      showOledToast("LOI HX711!", "Kiem tra day", 2000);
+      Serial.println("{\"error\":\"hx711_not_ready\"}");
+      publishCommandAck(cmd.c_str(), false, "hx711_not_ready", "Reset HX711 xong nhung cam bien chua phan hoi! Hay kiem tra day noi.");
+    }
+  } else if (cmd.startsWith("w ") || cmd.startsWith("W ") || cmd.startsWith("fix ")) {
+    // Khử trôi KHÔNG CẦN nhấc hàng: dịch chuyển điểm 0 (Offset) để số cân hiện đúng targetGrams, giữ nguyên calFactor!
+    int spaceIdx = cmd.indexOf(' ');
+    float targetGrams = cmd.substring(spaceIdx + 1).toFloat();
+    if (targetGrams >= 0.0f && targetGrams <= 50000.0f && hxReady && fabs(calFactor) >= 50.0f) {
+      float driftGrams = currentWeight - targetGrams;
+      long offsetDelta = (long)roundf(driftGrams * calFactor);
+      scale.set_offset(scale.get_offset() + offsetDelta);
+      currentWeight = targetGrams;
+      winCount = 0;
+      medCount = 0;
+      isStable = true;
+      showOledToast("DA KHU TROI:", String((int)roundf(targetGrams)) + " g", 1800);
+      Serial.printf("{\"event\":\"offset_fixed\",\"slot_id\":\"%s\",\"drift\":%.1f,\"weight\":%.1f}\n", SLOT_ID, driftGrams, targetGrams);
+      publishWeightData(targetGrams, true);
+      char msgBuf[140];
+      snprintf(msgBuf, sizeof(msgBuf), "Da khu troi %.1fg -> khoa moc ve %.1fg (giu nguyen he so %.2f).", driftGrams, targetGrams, calFactor);
+      publishCommandAck(cmd.c_str(), true, "offset_fixed", msgBuf);
+    } else if (!hxReady) {
+      publishCommandAck(cmd.c_str(), false, "hx711_not_ready", "Cam bien HX711 chua san sang!");
+    } else {
+      publishCommandAck(cmd.c_str(), false, "invalid_param", "Khoi luong muc tieu phai tu 0g den 50.000g!");
+    }
+  } else if (cmd == "reboot" || cmd == "restart") {
+    // Khởi động lại hẳn bo ESP32 từ xa (tương đương bấm nút EN / rút điện cắm lại)
+    showOledToast("KHOI DONG LAI", "ESP32...", 2000);
+    #if USE_OLED
+    updateOLED();
+    #endif
+    Serial.printf("{\"event\":\"rebooting\",\"slot_id\":\"%s\"}\n", SLOT_ID);
+    publishCommandAck(cmd.c_str(), true, "rebooting", "ESP32 dang khoi dong lai tu xa (cho 3-5 giay de ket noi lai Wi-Fi)...");
+    for (int i = 0; i < 6; i++) {
+      if (mqttClient.connected()) mqttClient.loop();
+      delay(50);
+    }
+    ESP.restart();
   } else if (cmd.startsWith("c ") || cmd.startsWith("C ") || cmd.startsWith("c1 ") || cmd.startsWith("c2 ") || cmd.startsWith("c3 ")) {
     // Hiệu chuẩn thông minh: c 391, c 48, c 500...
     int spaceIdx = cmd.indexOf(' ');
@@ -605,7 +693,7 @@ void executeScaleCommand(String cmd, const char* source = "SERIAL") {
                   mqttClient.connected() ? "CONNECTED" : "OFFLINE");
     publishCommandAck("i", true, "info", "ESP32 san sang.");
   } else {
-    publishCommandAck(cmd.c_str(), false, "unknown_cmd", "Lenh khong ho tro. Dung: t, c <g>, cal <he_so>, u <g>, r");
+    publishCommandAck(cmd.c_str(), false, "unknown_cmd", "Lenh khong ho tro. Dung: t, hxreset, w <g>, reboot, c <g>, cal <he_so>, u <g>, r");
   }
 }
 
@@ -700,15 +788,20 @@ void loop() {
   // 3. Xử lý lệnh cấu hình qua cổng USB Serial
   handleSerialCommands();
 
-  // 4. Đọc cảm biến trọng lượng mỗi 70ms
+  // 4. Đọc cảm biến trọng lượng mỗi 70ms (có lọc trung vị 3 mẫu chặn xung nhiễu & tự khử trôi nhẹ khi cân trống)
   if (hxReady && scale.is_ready() && (now - lastSampleTime >= 70)) {
     lastSampleTime = now;
 
     float raw = scale.get_units(1);
-    if (!isnan(raw) && !isinf(raw)) {
-      float diff = raw - currentWeight;
+    if (!isnan(raw) && !isinf(raw) && fabs(raw) < 60000.0f) {
+      medBuf[medIdx] = raw;
+      medIdx = (medIdx + 1) % 3;
+      if (medCount < 3) medCount++;
+      float filtered = (medCount >= 3) ? median3(medBuf[0], medBuf[1], medBuf[2]) : raw;
+
+      float diff = filtered - currentWeight;
       if (fabs(diff) > 15.0f) {
-        currentWeight = raw;
+        currentWeight = filtered;
       } else {
         currentWeight += 0.35f * diff;
       }
@@ -724,6 +817,26 @@ void loop() {
         if (winSamples[i] > maxVal) maxVal = winSamples[i];
       }
       isStable = (winCount >= 4) && ((maxVal - minVal) < STABLE_BAND);
+
+      // Tự khử trôi nhẹ (±0.8g .. ±6.0g) khi cân trống ổn định liên tục >= 4.5s
+      if (isStable && unitWeight >= 20.0f && fabs(calFactor) >= 50.0f &&
+          (now - lastCmdMs > 5000UL) &&
+          fabs(currentWeight) >= 0.8f && fabs(currentWeight) <= AUTO_ZERO_MAX_DRIFT) {
+        if (driftStartMs == 0) {
+          driftStartMs = now;
+        } else if (now - driftStartMs >= AUTO_ZERO_HOLD_MS) {
+          long offsetDelta = (long)roundf(currentWeight * calFactor);
+          scale.set_offset(scale.get_offset() + offsetDelta);
+          Serial.printf(">> [AUTO-ZERO] Tu dong khu troi nhe %.1fg -> 0.0g\n", currentWeight);
+          currentWeight = 0.0f;
+          winCount = 0;
+          medCount = 0;
+          driftStartMs = 0;
+          publishWeightData(0.0f, true);
+        }
+      } else {
+        driftStartMs = 0;
+      }
     }
   }
 

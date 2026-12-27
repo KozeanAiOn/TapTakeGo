@@ -1011,6 +1011,11 @@ export default function AdminPortal() {
       slotLabel,
       productUnitWeight: matchedSlot?.product?.weight_per_unit || matchedSlot?.expected_unit_weight || null,
       grams: String(Number(defaultGrams) || 391),
+      driftTargetGrams: String(
+        matchedSlot && (matchedSlot.product?.weight_per_unit || matchedSlot.expected_unit_weight) && live?.weight > 20
+          ? Math.max(0, Math.round(live.weight / (matchedSlot.product?.weight_per_unit || matchedSlot.expected_unit_weight)) * (matchedSlot.product?.weight_per_unit || matchedSlot.expected_unit_weight))
+          : 0
+      ),
       factorInput: live?.factor !== undefined && live?.factor !== null ? String(live.factor) : '',
       syncUnitWeight: false,
       sending: false,
@@ -1037,6 +1042,22 @@ export default function AdminPortal() {
     const body = { action };
     if (action === 'tare') {
       rawCmd = 't';
+    } else if (action === 'hxreset') {
+      rawCmd = 'hxreset';
+    } else if (action === 'reboot') {
+      if (!window.confirm(`Khởi động lại bo ESP32 của cân ${slotId} từ xa? (Cân sẽ tự kết nối lại sau 3–5 giây)`)) return;
+      rawCmd = 'reboot';
+    } else if (action === 'fix_drift') {
+      const targetG = Number(overrides.grams !== undefined ? overrides.grams : calibModal.driftTargetGrams);
+      if (!Number.isFinite(targetG) || targetG < 0 || targetG > 50000) {
+        setCalibModal((prev) => prev ? {
+          ...prev,
+          feedback: { ok: false, message: 'Khối lượng thật để khử trôi phải từ 0g đến 50.000g!' }
+        } : prev);
+        return;
+      }
+      rawCmd = `w ${Number(targetG.toFixed(2))}`;
+      body.grams = targetG;
     } else if (action === 'calibrate') {
       if (!Number.isFinite(gramsVal) || gramsVal <= 0 || gramsVal > 50000) {
         setCalibModal((prev) => prev ? {
@@ -1142,6 +1163,39 @@ export default function AdminPortal() {
         sending: false,
         feedback: { ok: false, acked: false, message: err.message || 'Lỗi gửi lệnh xuống cân!' }
       } : prev);
+    }
+  };
+
+  const quickScaleAction = async (slotId, action) => {
+    const cleanSlotId = String(slotId || usbTargetSlotId || 'KH1_1').trim().toUpperCase() || 'KH1_1';
+    let rawCmd = 't';
+    if (action === 'hxreset') rawCmd = 'hxreset';
+    else if (action === 'reboot') {
+      if (!window.confirm(`Khởi động lại bo ESP32 của cân ${cleanSlotId} từ xa? (Cân sẽ tự kết nối lại sau 3–5 giây)`)) return;
+      rawCmd = 'reboot';
+    }
+    const usbMatchesSlot = usbConnected && usbTargetSlotRef.current === cleanSlotId;
+    try {
+      const res = await apiFetch(`/shelves/${encodeURIComponent(cleanSlotId)}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ action })
+      });
+      if (res?.acked) {
+        showNotice(res.message || `Cân ${cleanSlotId} đã thực thi "${rawCmd}" thành công!`);
+        fetchShelves();
+        return;
+      }
+      if (usbMatchesSlot) {
+        await sendUsbCommand(rawCmd);
+        return;
+      }
+      showNotice(res?.message || `Đã gửi "${rawCmd}" qua MQTT tới ${cleanSlotId} (chưa thấy ACK từ ESP32).`);
+    } catch (err) {
+      if (usbMatchesSlot) {
+        await sendUsbCommand(rawCmd);
+        return;
+      }
+      showNotice(`Lỗi gửi lệnh tới ${cleanSlotId}: ${err.message}`);
     }
   };
 
@@ -1924,9 +1978,25 @@ export default function AdminPortal() {
               />
               <button
                 type="button"
+                onClick={() => quickScaleAction(usbTargetSlotId, 'tare')}
+                className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition"
+                title="Trừ bì nhanh về 0g từ xa qua Wi-Fi MQTT (hoặc USB) khi cân trống bị trôi"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Về 0g
+              </button>
+              <button
+                type="button"
+                onClick={() => quickScaleAction(usbTargetSlotId, 'reboot')}
+                className="flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition"
+                title="Khởi động lại bo ESP32 từ xa qua Wi-Fi MQTT (tương đương rút điện cắm lại)"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Reboot ESP32
+              </button>
+              <button
+                type="button"
                 onClick={() => openScaleCalibModal(usbTargetSlotId)}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition shadow-sm bg-amber-500 hover:bg-amber-600 text-white"
-                title="Hiệu chỉnh cân từ xa (Tare 0g / c xx / cal) qua Wi-Fi MQTT hoặc USB"
+                title="Hiệu chỉnh cân từ xa (Chống trôi / Tare 0g / c xx / Reset HX711 / Reboot ESP32)"
               >
                 <Sliders className="w-3.5 h-3.5" /> Hiệu chỉnh cân (c xx)
               </button>
@@ -2207,9 +2277,17 @@ export default function AdminPortal() {
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
+                                onClick={() => quickScaleAction(slot.slot_id, 'tare')}
+                                className="px-2 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold transition border border-emerald-200 flex items-center gap-1"
+                                title="Trừ bì nhanh về 0g từ xa qua Wi-Fi khi cân bị trôi"
+                              >
+                                <RotateCcw className="w-3 h-3" /> 0g
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => openScaleCalibModal(slot.slot_id, slot)}
                                 className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold transition border border-amber-200 flex items-center gap-1"
-                                title="Hiệu chỉnh cân Loadcell (Trừ bì 0g / c xx) từ xa qua Wi-Fi"
+                                title="Hiệu chỉnh cân, khử trôi, reset HX711 hoặc khởi động lại ESP32 từ xa"
                               >
                                 <Sliders className="w-3.5 h-3.5" /> Hiệu chỉnh
                               </button>
@@ -3681,24 +3759,95 @@ export default function AdminPortal() {
                   </div>
                 </div>
 
-                {/* Step 1: Tare 0g */}
-                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 flex items-center justify-between gap-3">
+                {/* Step 1: Anti-Drift & Remote Recovery (Tare 0g / Reset HX711 / Reboot ESP32) */}
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4 space-y-3">
                   <div>
                     <div className="text-xs font-extrabold text-slate-900">
-                      Bước 1 · Trừ bì về 0g <code className="px-1.5 py-0.5 bg-slate-200 rounded text-[11px]">t</code>
+                      Bước 1 · Khắc phục trôi cân &amp; Reset từ xa (không cần rút điện ESP32)
                     </div>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Bỏ hết hàng ra khỏi mặt cân rồi bấm nút bên cạnh để đưa mốc 0g về chuẩn.
+                      Khi cân trống bị trôi, bấm <strong>Trừ bì 0g</strong>. Nếu số nhảy loạn hoặc đơ, bấm <strong>Reset HX711</strong> hoặc <strong>Reboot ESP32</strong>.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    disabled={calibModal.sending}
-                    onClick={() => handleRemoteScaleCommand('tare')}
-                    className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" /> Trừ bì 0g
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      disabled={calibModal.sending}
+                      onClick={() => handleRemoteScaleCommand('tare')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                      title="Gửi lệnh t: đưa mốc cân trống về 0g"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> Trừ bì 0g (t)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={calibModal.sending}
+                      onClick={() => handleRemoteScaleCommand('hxreset')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                      title="Khởi động lại chip HX711 (power down/up) + trừ bì 0g trong 0.5s mà không mất Wi-Fi"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Reset HX711
+                    </button>
+                    <button
+                      type="button"
+                      disabled={calibModal.sending}
+                      onClick={() => handleRemoteScaleCommand('reboot')}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                      title="Khởi động lại hoàn toàn bo ESP32 từ xa (tương đương bấm nút EN / rút điện cắm lại)"
+                    >
+                      <Cpu className="w-3.5 h-3.5" /> Reboot ESP32
+                    </button>
+                  </div>
+
+                  {/* Khử trôi KHÔNG CẦN nhấc hàng đang đặt trên kệ */}
+                  <div className="pt-2.5 border-t border-slate-200 space-y-2">
+                    <div className="text-[11px] font-bold text-slate-700">
+                      Khử trôi không cần nhấc hàng <code className="px-1 py-0.5 bg-slate-200 rounded text-[10px]">w xx</code>
+                      <span className="font-normal text-slate-500"> (dịch mốc 0 về đúng tổng gram đang có trên kệ, giữ nguyên hệ số):</span>
+                    </div>
+                    {calibModal.productUnitWeight && (
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {[0, 1, 2, 3].map((qty) => {
+                          const targetG = Math.round(qty * Number(calibModal.productUnitWeight));
+                          return (
+                            <button
+                              key={qty}
+                              type="button"
+                              disabled={calibModal.sending}
+                              onClick={() => {
+                                setCalibModal((prev) => prev ? { ...prev, driftTargetGrams: String(targetG) } : prev);
+                                handleRemoteScaleCommand('fix_drift', { grams: targetG });
+                              }}
+                              className="px-2 py-1 rounded-lg text-[11px] font-mono font-bold bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-200 hover:border-emerald-300 transition disabled:opacity-50"
+                            >
+                              {qty === 0 ? 'Trống (0g)' : `${qty} món (${targetG}g)`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="50000"
+                        value={calibModal.driftTargetGrams ?? '0'}
+                        onChange={(e) => setCalibModal((prev) => prev ? { ...prev, driftTargetGrams: e.target.value } : prev)}
+                        placeholder="Tổng gram thật trên cân (VD: 782)"
+                        aria-label="Tổng khối lượng thật trên cân để khử trôi"
+                        className="flex-1 px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={calibModal.sending}
+                        onClick={() => handleRemoteScaleCommand('fix_drift')}
+                        className="shrink-0 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition disabled:opacity-50"
+                      >
+                        Khóa mốc này
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Step 2: Calibrate with known weight (c xx) */}

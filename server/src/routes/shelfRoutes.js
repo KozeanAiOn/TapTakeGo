@@ -89,6 +89,19 @@ router.post('/:slotId/command', requireAdmin, async (req, res) => {
 
   if (cleanAction === 'tare') {
     resolvedCmd = 't';
+  } else if (cleanAction === 'hxreset' || cleanAction === 'reinit') {
+    resolvedCmd = 'hxreset';
+  } else if (cleanAction === 'reboot' || cleanAction === 'restart') {
+    resolvedCmd = 'reboot';
+  } else if (cleanAction === 'fix_drift' || cleanAction === 'set_weight') {
+    const g = Number(grams);
+    if (!Number.isFinite(g) || g < 0 || g > 50000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Khối lượng mục tiêu để khử trôi phải từ 0g đến 50.000g!'
+      });
+    }
+    resolvedCmd = `w ${Number(g.toFixed(2))}`;
   } else if (cleanAction === 'calibrate') {
     const g = Number(grams);
     if (!Number.isFinite(g) || g <= 0 || g > 50000) {
@@ -119,15 +132,15 @@ router.post('/:slotId/command', requireAdmin, async (req, res) => {
     resolvedCmd = 'i';
   } else if (typeof cmd === 'string' && cmd.trim()) {
     const trimmed = cmd.trim();
-    if (!/^(t|r|i|(?:c|cal|factor|u|unit)\s+-?\d+(?:\.\d+)?)$/i.test(trimmed)) {
+    if (!/^(t|r|i|hxreset|reinit|reboot|restart|(?:c|cal|factor|u|unit|w|fix)\s+-?\d+(?:\.\d+)?)$/i.test(trimmed)) {
       return res.status(400).json({
         success: false,
-        message: 'Lệnh không hợp lệ! Chỉ hỗ trợ: t, c <gram>, cal <he_so>, u <gram>, r, i.'
+        message: 'Lệnh không hợp lệ! Hỗ trợ: t, hxreset, reboot, w <gram>, c <gram>, cal <he_so>, u <gram>, r, i.'
       });
     }
     resolvedCmd = trimmed;
   } else {
-    return res.status(400).json({ success: false, message: 'Thiếu hành động hiệu chỉnh (tare / calibrate / set_factor / reset).' });
+    return res.status(400).json({ success: false, message: 'Thiếu hành động hiệu chỉnh (tare / hxreset / reboot / fix_drift / calibrate / set_factor / reset).' });
   }
 
   const result = await sendScaleCommandViaMQTT(cleanSlotId, resolvedCmd, { timeoutMs: 2200 });
@@ -140,13 +153,20 @@ router.post('/:slotId/command', requireAdmin, async (req, res) => {
     });
   }
 
-  // Keep slot's stored baseline synced when ESP32 confirms tare / calibration so it doesn't trigger phantom cart deltas
+  // Keep slot's stored baseline synced when ESP32 confirms tare / hxreset / fix_drift / calibration so it doesn't trigger phantom cart deltas
   const slot = store.data.shelfSlots.find((s) => s.slot_id === cleanSlotId);
   if (slot && result.acked && result.ack?.ok) {
     const prod = store.data.products.find((p) => p._id === slot.product_id) || null;
-    if (cleanAction === 'tare') {
+    if (cleanAction === 'tare' || cleanAction === 'hxreset' || cleanAction === 'reinit') {
       slot.current_total_weight = 0;
       slot.last_stable_weight = 0;
+      slot.last_updated = new Date().toISOString();
+      store.saveDataDebounced(300);
+      emitRealtime('shelf_updated', { slot, product: prod });
+    } else if (cleanAction === 'fix_drift' || cleanAction === 'set_weight') {
+      const g = Number(grams);
+      slot.current_total_weight = g;
+      slot.last_stable_weight = g;
       slot.last_updated = new Date().toISOString();
       store.saveDataDebounced(300);
       emitRealtime('shelf_updated', { slot, product: prod });

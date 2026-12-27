@@ -17,6 +17,7 @@ from pathlib import Path
 os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
 import cv2
+import numpy as np
 import torch
 import yaml
 from ultralytics import YOLO
@@ -133,6 +134,124 @@ def save_sample(frame, boxes, classes):
     return img_path, lbl_path, len(lines)
 
 
+def generate_position_balanced_composites(train_imgs, classes, seed=42, max_composites=240):
+    """
+    Break spatial position bias (e.g. Monster_Zero always left, Monster always right) by pasting
+    real can crops onto real empty acrylic-shelf backgrounds across left/center/right slots,
+    same-class pairs (2x Monster_Zero, 2x Monster), swapped pairs, and 3-can scenes with brightness jitter.
+    """
+    rng = random.Random(seed + 1337)
+    empty_bgs = []
+    crops_by_cls = {}
+    y_centers = []
+
+    for img_path in train_imgs:
+        lbl_path = RAW_DIR / "labels" / f"{img_path.stem}.txt"
+        lines = [l.strip() for l in lbl_path.read_text(encoding="utf-8").splitlines() if l.strip()] if lbl_path.is_file() else []
+        im = cv2.imread(str(img_path))
+        if im is None:
+            continue
+        h, w = im.shape[:2]
+        if not lines:
+            empty_bgs.append(im)
+            continue
+        for l in lines:
+            parts = l.split()
+            if len(parts) < 5:
+                continue
+            cid = int(float(parts[0]))
+            cx, cy, bw, bh = map(float, parts[1:5])
+            x1 = max(0, int(round((cx - bw / 2.0) * w)))
+            y1 = max(0, int(round((cy - bh / 2.0) * h)))
+            x2 = min(w, int(round((cx + bw / 2.0) * w)))
+            y2 = min(h, int(round((cy + bh / 2.0) * h)))
+            crop = im[y1:y2, x1:x2]
+            if crop.shape[0] >= 35 and crop.shape[1] >= 18:
+                crops_by_cls.setdefault(cid, []).append(crop)
+                y_centers.append(cy)
+
+    active_classes = [cid for cid, arr in crops_by_cls.items() if len(arr) >= 5]
+    if not empty_bgs or not active_classes:
+        return 0
+
+    base_cy = float(np.median(y_centers)) if y_centers else 0.42
+    created = 0
+    for idx in range(max_composites):
+        bg = rng.choice(empty_bgs).copy()
+        bh_img, bw_img = bg.shape[:2]
+        # Sample 1, 2 (most common: same-class & swapped pairs!), or 3 cans across shelf width
+        n_cans = rng.choices([1, 2, 3], weights=[0.22, 0.53, 0.25], k=1)[0]
+        if n_cans == 1:
+            slot_xs = [rng.uniform(0.32, 0.56)]
+            chosen_cls = [rng.choice(active_classes)]
+        elif n_cans == 2:
+            left_x = rng.uniform(0.31, 0.41)
+            gap = rng.uniform(0.085, 0.165)
+            slot_xs = [left_x, min(0.58, left_x + gap)]
+            # Explicitly oversample same-class pairs (e.g. 2x Monster_Zero) & swapped pairs!
+            if rng.random() < 0.50:
+                same_c = rng.choice(active_classes)
+                chosen_cls = [same_c, same_c]
+            else:
+                chosen_cls = [rng.choice(active_classes), rng.choice(active_classes)]
+        else:
+            x0 = rng.uniform(0.30, 0.35)
+            g1 = rng.uniform(0.075, 0.105)
+            g2 = rng.uniform(0.075, 0.105)
+            slot_xs = [x0, x0 + g1, min(0.59, x0 + g1 + g2)]
+            chosen_cls = [rng.choice(active_classes) for _ in range(3)]
+
+        placed_boxes = []
+        lbl_lines = []
+        for cx_norm, cid in zip(slot_xs, chosen_cls):
+            crop = rng.choice(crops_by_cls[cid]).copy()
+            scale_j = rng.uniform(0.88, 1.12)
+            nw = max(18, int(round(crop.shape[1] * scale_j)))
+            nh = max(35, int(round(crop.shape[0] * scale_j)))
+            crop = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_LINEAR)
+
+            # Brightness/shadow jitter (helps backlit white cans stay recognized as Monster_Zero!)
+            gain = rng.uniform(0.60, 1.15)
+            crop = np.clip(crop.astype(np.float32) * gain, 0, 255).astype(np.uint8)
+
+            cy_norm = max(0.22, min(0.75, base_cy + rng.uniform(-0.04, 0.04)))
+            px1 = max(2, min(bw_img - nw - 2, int(round(cx_norm * bw_img - nw / 2.0))))
+            py1 = max(2, min(bh_img - nh - 2, int(round(cy_norm * bh_img - nh / 2.0))))
+            px2 = px1 + nw
+            py2 = py1 + nh
+
+            # Skip heavy overlap with already pasted cans
+            if any(
+                max(0, min(px2, ox2) - max(px1, ox1)) > 0.25 * min(nw, ox2 - ox1)
+                for ox1, oy1, ox2, oy2 in placed_boxes
+            ):
+                continue
+
+            # Soft 2px edge feather so pasted borders look natural inside acrylic reflection
+            mask = np.ones((nh, nw, 1), dtype=np.float32)
+            if nw > 6 and nh > 6:
+                mask[:, :2, :] = 0.55
+                mask[:, -2:, :] = 0.55
+                mask[:2, :, :] = 0.55
+                mask[-2:, :, :] = 0.55
+            roi = bg[py1:py2, px1:px2].astype(np.float32)
+            bg[py1:py2, px1:px2] = np.clip(crop.astype(np.float32) * mask + roi * (1.0 - mask), 0, 255).astype(np.uint8)
+            placed_boxes.append((px1, py1, px2, py2))
+
+            ncx = ((px1 + px2) / 2.0) / bw_img
+            ncy = ((py1 + py2) / 2.0) / bh_img
+            nbw = (px2 - px1) / float(bw_img)
+            nbh = (py2 - py1) / float(bh_img)
+            lbl_lines.append(f"{cid} {ncx:.6f} {ncy:.6f} {nbw:.6f} {nbh:.6f}")
+
+        if lbl_lines:
+            stem = f"synth_bal_{idx:04d}"
+            cv2.imwrite(str(DATASET_DIR / "images" / "train" / f"{stem}.jpg"), bg)
+            (DATASET_DIR / "labels" / "train" / f"{stem}.txt").write_text("\n".join(lbl_lines) + "\n", encoding="utf-8")
+            created += 1
+    return created
+
+
 def build_yolo_dataset(classes, val_ratio=0.15, seed=42):
     images = sorted((RAW_DIR / "images").glob("*.jpg"))
     if len(images) < 10:
@@ -149,6 +268,7 @@ def build_yolo_dataset(classes, val_ratio=0.15, seed=42):
     rng.shuffle(shuffled)
     val_count = max(2, int(round(len(shuffled) * val_ratio)))
     val_set = set(shuffled[:val_count])
+    train_imgs = [p for p in shuffled if p not in val_set]
 
     for img_path in shuffled:
         split = "val" if img_path in val_set else "train"
@@ -159,6 +279,11 @@ def build_yolo_dataset(classes, val_ratio=0.15, seed=42):
         else:
             (DATASET_DIR / "labels" / split / f"{img_path.stem}.txt").write_text("", encoding="utf-8")
 
+    # Add position-balanced synthetic multi-can composites into TRAIN split only (val stays 100% real!)
+    n_synth = generate_position_balanced_composites(train_imgs, classes, seed=seed, max_composites=240)
+    if n_synth > 0:
+        print(f"[DATASET] Da tao them {n_synth} anh tong hop can bang vi tri (trai/phai/2 lon cung loai/3 lon) vao tap train.")
+
     data_yaml = {
         "path": str(DATASET_DIR.resolve()),
         "train": "images/train",
@@ -167,7 +292,7 @@ def build_yolo_dataset(classes, val_ratio=0.15, seed=42):
     }
     yaml_path = DATASET_DIR / "data.yaml"
     yaml_path.write_text(yaml.safe_dump(data_yaml, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    return yaml_path, len(shuffled) - len(val_set), len(val_set)
+    return yaml_path, len(train_imgs) + n_synth, len(val_set)
 
 
 def train_model(classes, epochs=60, imgsz=640, batch=16):
@@ -198,11 +323,11 @@ def train_model(classes, epochs=60, imgsz=640, batch=16):
         erasing=0.25,
         fliplr=0.0,       # Giu chieu chu logo tren lon giong camera ke hang thuc te
         degrees=8.0,
-        translate=0.15,
+        translate=0.22,
         scale=0.45,
         hsv_s=0.65,
         hsv_v=0.45,       # Chong choi den ban / phan chieu hop mica
-        patience=20,
+        patience=15,
         workers=2,
     )
 
