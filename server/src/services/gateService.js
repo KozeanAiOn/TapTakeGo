@@ -31,6 +31,42 @@ function makeId(prefix) {
 // Track cooldown per UID
 const lastScanTimestamps = new Map();
 
+// Track wireless ESP32 RFID MQTT reader status
+let rfidMqttReader = null;
+const RFID_MQTT_STALE_MS = 45000;
+
+export function updateRfidMqttStatus(payload = {}) {
+  const nowIso = new Date().toISOString();
+  const deviceId = String(payload.device_id || payload.reader_id || rfidMqttReader?.device_id || 'RFID_GATE_01').trim();
+  const isOnline = payload.online !== false;
+  rfidMqttReader = {
+    device_id: deviceId,
+    online: isOnline,
+    rfid_ready: payload.rfid_ready !== undefined ? Boolean(payload.rfid_ready) : (rfidMqttReader?.rfid_ready ?? true),
+    mode: payload.mode || rfidMqttReader?.mode || 'MQTT',
+    version: payload.version || rfidMqttReader?.version || '',
+    ip: payload.ip || rfidMqttReader?.ip || '',
+    rssi: payload.rssi !== undefined ? Number(payload.rssi) : (rfidMqttReader?.rssi ?? null),
+    last_seen: nowIso
+  };
+  emitRealtime('rfid_mqtt_status', getRfidMqttStatus());
+  return getRfidMqttStatus();
+}
+
+export function getRfidMqttStatus() {
+  if (!rfidMqttReader) {
+    return { online: false, rfid_ready: false, device_id: null, ip: '', mode: '', rssi: null, last_seen: null };
+  }
+  const ageMs = rfidMqttReader.last_seen
+    ? Date.now() - new Date(rfidMqttReader.last_seen).getTime()
+    : Infinity;
+  const freshOnline = Boolean(rfidMqttReader.online) && ageMs <= RFID_MQTT_STALE_MS;
+  return {
+    ...rfidMqttReader,
+    online: freshOnline
+  };
+}
+
 export function getCooldown(uid, now = Date.now()) {
   const canonical = normalizeUID(uid);
   const last = lastScanTimestamps.get(canonical) || 0;
@@ -346,6 +382,7 @@ export function getGateState() {
         return d.toDateString() === today.toDateString();
       }).length
     },
+    mqttReader: getRfidMqttStatus(),
     serverTime: new Date().toISOString()
   };
 }

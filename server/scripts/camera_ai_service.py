@@ -88,6 +88,7 @@ class AIState:
         self.frame_cond = threading.Condition(self.shelf_frame_lock)
         self.person_frame_cond = threading.Condition(self.person_frame_lock)
         self.running = True
+        self.camera_active = True
         self.camera_source = 2  # Resolved index for Shelf / Products
         self.source_profile = "iriun"  # "iriun" | "usb"
         self.dual_cam = False
@@ -840,16 +841,19 @@ class ProductOcclusionTracker:
             det = raw_dets[di]
             tr = self.tracks[tid]
 
-            # Smooth box coordinates only on full-confidence detections (prevents low-conf wide boxes from stretching a locked can)
+            # Smooth box coordinates only on full-confidence detections and prevent a giant merged box from stretching a locked single can
             prev_box = list(tr["box"])
             if det["confidence"] >= confirm_conf:
-                alpha = 0.65
                 old_b = tr["box"]
                 new_b = det["box"]
-                tr["box"] = [
-                    int(round((1 - alpha) * old_b[k] + alpha * new_b[k]))
-                    for k in range(4)
-                ]
+                old_area = max(1.0, (old_b[2] - old_b[0]) * (old_b[3] - old_b[1]))
+                new_area = max(1.0, (new_b[2] - new_b[0]) * (new_b[3] - new_b[1]))
+                if tr["hits"] < 4 or new_area <= (1.85 * old_area):
+                    alpha = 0.65
+                    tr["box"] = [
+                        int(round((1 - alpha) * old_b[k] + alpha * new_b[k]))
+                        for k in range(4)
+                    ]
             tr["conf"] = det["confidence"]
             tr["hits"] += 1
             tr["missed"] = 0
@@ -915,7 +919,7 @@ class ProductOcclusionTracker:
                 "cls_hist": [(det["name"], det["confidence"])],
             }
 
-        # Handle unmatched tracks: hold stable cans during hand occlusion, expire unconfirmed noise
+        # Handle unmatched tracks: smoothly bridge brief glare flicker without flashing false [BI CHE] when no hand is near
         expired = []
         for tid in unmatched_tracks:
             tr = self.tracks[tid]
@@ -924,14 +928,20 @@ class ProductOcclusionTracker:
             if tr.get("occluded_since") is None:
                 tr["occluded_since"] = now
             elapsed = now - tr["last_seen"]
+            bx1, by1, bx2, by2 = tr["box"]
+            hand_near = any(
+                (bx1 - 65) <= hx <= (bx2 + 65) and (by1 - 65) <= hy <= (by2 + 65)
+                for hx, hy in hand_xy
+            )
             if tr["hits"] >= 4:
-                hold_sec = 1.8 if customer_present else 1.2
+                hold_sec = 1.8 if hand_near else (1.0 if customer_present else 0.75)
                 if elapsed <= hold_sec:
-                    tr["occluded"] = True
+                    # Only display [BI CHE] when a hand is actually near OR miss persists beyond brief glare flicker (>0.45s)
+                    tr["occluded"] = bool(hand_near or elapsed >= 0.45)
                 else:
                     expired.append(tid)
             elif tr["hits"] >= 2 and elapsed <= 0.30:
-                tr["occluded"] = True
+                tr["occluded"] = bool(hand_near)
             else:
                 expired.append(tid)
 
@@ -1394,7 +1404,7 @@ def camera_inference_loop():
             try:
                 pred_kw = {
                     "conf": low_conf,
-                    "iou": 0.58,
+                    "iou": 0.65,
                     "agnostic_nms": False,
                     "classes": drink_class_ids,
                     "max_det": 25,
@@ -1420,8 +1430,8 @@ def camera_inference_loop():
                         y2 = max(y1 + 1, min(disp_h, y2))
                         bw = x2 - x1
                         bh = y2 - y1
-                        # Relaxed filter: supports close-up, side-by-side, slightly tilted cans & bottles
-                        if bw < 16 or bh < 22 or (bw * bh) > (0.45 * frame_area) or bh < (bw * 0.75):
+                        # Relaxed filter: supports close-up, side-by-side, slightly tilted cans & bottles while rejecting oversized merged shelf blobs
+                        if bw < 16 or bh < 22 or (bw * bh) > (0.36 * frame_area) or bh < (bw * 0.75):
                             continue
                         cls_idx = int(box.cls[0].cpu().item())
                         conf = float(box.conf[0].cpu().item())
@@ -1558,6 +1568,26 @@ def camera_inference_loop():
         target_w = 960
 
         while state.running:
+            if not state.camera_active:
+                if cap_person is not None:
+                    cap_person.release()
+                    cap_person = None
+                    with cam_coord_lock:
+                        cam_owner["person"] = None
+                    print("[AI Vision] Person camera released (stopped).", flush=True)
+                current_dual = None
+                current_psrc = None
+                current_pprof = None
+                person_fps_history.clear()
+                with state.lock:
+                    state.person_fps = 0.0
+                    state.ai_person_fps = 0.0
+                with state.person_frame_cond:
+                    state.last_person_frame_jpeg = None
+                    state.person_frame_cond.notify_all()
+                time.sleep(0.12)
+                continue
+
             want_dual = bool(state.dual_cam) and (state.person_source != state.camera_source)
             want_src = state.person_source
             want_prof = state.person_profile
@@ -1680,6 +1710,46 @@ def camera_inference_loop():
 
     while state.running:
         handle_reset_if_needed()
+
+        if not state.camera_active:
+            if cap is not None:
+                cap.release()
+                cap = None
+                with cam_coord_lock:
+                    cam_owner["shelf"] = None
+                if use_cuda and torch.cuda.is_available():
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                print("[AI Vision] Shelf camera released (stopped).", flush=True)
+            current_source = None
+            current_profile = None
+            fps_history.clear()
+            with product_tracker_lock:
+                product_tracker.reset()
+            with ai_shared_lock:
+                ai_shared["product_dets"] = []
+                ai_shared["person_boxes"] = []
+                ai_shared["shelf_hands"] = []
+                ai_shared["customer_present"] = False
+                ai_shared["customer_count"] = 0
+                ai_shared["customers_present"] = []
+                ai_shared["hold_candidates"].clear()
+                ai_shared["active_holds"].clear()
+            with state.lock:
+                state.fps = 0.0
+                state.ai_prod_fps = 0.0
+                state.detections = []
+                state.customer_detected = False
+                state.customer_count = 0
+                state.customers_present = []
+                state.recent_interactions = []
+            with state.frame_cond:
+                state.last_frame_jpeg = None
+                state.frame_cond.notify_all()
+            time.sleep(0.12)
+            continue
 
         want_src = state.camera_source
         want_prof = state.source_profile
@@ -1932,12 +2002,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             last_sent_counter = -1
-            while state.running:
+            while state.running and state.camera_active:
                 with cond:
                     cur_counter = getattr(state, counter_attr)
                     if cur_counter == last_sent_counter:
                         cond.wait(timeout=0.1)
                         cur_counter = getattr(state, counter_attr)
+                    if not state.camera_active:
+                        break
                     if cur_counter == last_sent_counter:
                         continue
                     jpeg_bytes = getattr(state, jpeg_attr)
@@ -1999,11 +2071,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                     counts[name] = counts.get(name, 0) + 1
 
                 payload = {
-                    "running": state.running,
-                    "fps": state.fps,
-                    "person_fps": state.person_fps,
-                    "ai_prod_fps": state.ai_prod_fps,
-                    "ai_person_fps": state.ai_person_fps,
+                    "running": bool(state.running and state.camera_active),
+                    "camera_active": bool(state.camera_active),
+                    "service_online": bool(state.running),
+                    "fps": state.fps if state.camera_active else 0.0,
+                    "person_fps": state.person_fps if state.camera_active else 0.0,
+                    "ai_prod_fps": state.ai_prod_fps if state.camera_active else 0.0,
+                    "ai_person_fps": state.ai_person_fps if state.camera_active else 0.0,
                     "resolution": state.resolution,
                     "person_resolution": state.person_resolution,
                     "device": state.device,
@@ -2036,6 +2110,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
+        if self.path == '/api/stop':
+            with state.lock:
+                state.camera_active = False
+            with state.frame_cond:
+                state.last_frame_jpeg = None
+                state.frame_cond.notify_all()
+            with state.person_frame_cond:
+                state.last_person_frame_jpeg = None
+                state.person_frame_cond.notify_all()
+            print("[AI Vision] Received /api/stop -> releasing cameras.", flush=True)
+            self.send_json_response(200, {"success": True, "running": False, "camera_active": False, "message": "Đã tắt Camera AI và giải phóng thiết bị camera"})
+            return
+
+        if self.path == '/api/start':
+            with state.lock:
+                state.camera_active = True
+            print("[AI Vision] Received /api/start -> activating cameras.", flush=True)
+            self.send_json_response(200, {"success": True, "running": True, "camera_active": True, "message": "Đã bật lại Camera AI"})
+            return
+
         if self.path == '/api/control':
             try:
                 content_len = int(self.headers.get('Content-Length', 0))
@@ -2050,6 +2144,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if cams_for_resolve is not None:
                         state.available_cameras = cams_for_resolve
                     cams_list = state.available_cameras
+                    if 'camera_active' in data:
+                        active_flag = bool(data['camera_active'])
+                        state.camera_active = active_flag
+                        if not active_flag:
+                            with state.frame_cond:
+                                state.last_frame_jpeg = None
+                                state.frame_cond.notify_all()
+                            with state.person_frame_cond:
+                                state.last_person_frame_jpeg = None
+                                state.person_frame_cond.notify_all()
+                            print("[AI Vision] camera_active=False -> releasing cameras.", flush=True)
+                        else:
+                            print("[AI Vision] camera_active=True -> resuming cameras.", flush=True)
                     if 'source' in data:
                         s_idx, s_prof = resolve_named_camera(data['source'], cams_list, default_kind="iriun")
                         state.camera_source = s_idx

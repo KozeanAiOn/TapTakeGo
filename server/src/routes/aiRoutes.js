@@ -143,7 +143,7 @@ function mapAiCidToStoreUser(cid, liveStats) {
  */
 export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   const liveStats = await fetchPythonStatus(aiConfig.port);
-  if (!liveStats) {
+  if (!liveStats || liveStats.running === false || liveStats.camera_active === false) {
     return { cameraOnline: false, matched: false, user: null, strictReject: false };
   }
 
@@ -317,7 +317,13 @@ async function autoSyncLabelsWithStats(liveStats) {
 router.get('/status', async (req, res) => {
   const isProcessActive = Boolean(aiProcess && !aiProcess.killed);
   const liveStats = await fetchPythonStatus(aiConfig.port);
-  await autoSyncLabelsWithStats(liveStats);
+  const isCameraActive = liveStats
+    ? (liveStats.running !== false && liveStats.camera_active !== false)
+    : isProcessActive;
+
+  if (isCameraActive) {
+    await autoSyncLabelsWithStats(liveStats);
+  }
   if (liveStats) {
     if (liveStats.source !== undefined) aiConfig.source = liveStats.source;
     if (liveStats.person_source !== undefined) aiConfig.person_source = liveStats.person_source;
@@ -326,7 +332,8 @@ router.get('/status', async (req, res) => {
 
   res.json({
     success: true,
-    running: Boolean(liveStats) || isProcessActive,
+    running: isCameraActive,
+    serviceOnline: Boolean(liveStats),
     processActive: isProcessActive,
     streamUrl: '/api/ai/video_feed',
     personStreamUrl: '/api/ai/video_feed_person',
@@ -400,22 +407,26 @@ router.post('/start', requireAdmin, async (req, res) => {
   if (dual_cam !== undefined) aiConfig.dual_cam = Boolean(dual_cam);
   if (person_source !== undefined) aiConfig.person_source = person_source;
 
-  // Check if already responding (locally or on configured remote GPU laptop)
+  // Check if already responding (locally or on configured remote GPU laptop — including paused/standby state!)
   const existingStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
   if (existingStats) {
-    forwardControl({
-      source: aiConfig.source,
-      model_mode: aiConfig.mode,
-      conf: aiConfig.conf,
-      dual_cam: aiConfig.dual_cam,
-      person_source: aiConfig.person_source
-    }).catch(() => {});
+    try {
+      await forwardControl({
+        camera_active: true,
+        source: aiConfig.source,
+        model_mode: aiConfig.mode,
+        conf: aiConfig.conf,
+        dual_cam: aiConfig.dual_cam,
+        person_source: aiConfig.person_source
+      });
+    } catch {}
+    const wasPaused = existingStats.running === false || existingStats.camera_active === false;
     return res.json({
       success: true,
-      message: 'Camera AI đã đang hoạt động',
+      message: wasPaused ? 'Đã bật lại Camera AI thành công!' : 'Camera AI đã đang hoạt động',
       streamUrl: '/api/ai/video_feed',
       personStreamUrl: '/api/ai/video_feed_person',
-      stats: existingStats
+      stats: { ...existingStats, running: true, camera_active: true }
     });
   }
 
@@ -501,8 +512,16 @@ router.post('/start', requireAdmin, async (req, res) => {
   }
 });
 
-// 3. STOP CAMERA AI
-router.post('/stop', requireAdmin, (req, res) => {
+// 3. STOP CAMERA AI (Releases physical cameras on BOTH remote GPU Laptop and local server!)
+router.post('/stop', requireAdmin, async (req, res) => {
+  let remoteStopped = false;
+  try {
+    await forwardControl({ camera_active: false });
+    remoteStopped = true;
+  } catch (err) {
+    console.warn('[AI Vision] Stop forward notice:', err.message);
+  }
+
   if (aiProcess) {
     try {
       aiProcess.kill('SIGINT');
@@ -519,7 +538,9 @@ router.post('/stop', requireAdmin, (req, res) => {
 
   res.json({
     success: true,
-    message: 'Đã dừng Camera AI'
+    running: false,
+    remoteStopped,
+    message: 'Đã tắt Camera AI và nhả toàn bộ thiết bị camera!'
   });
 });
 

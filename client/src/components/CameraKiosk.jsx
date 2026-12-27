@@ -238,7 +238,19 @@ export default function CameraKiosk() {
     try {
       if (aiState.running) {
         await apiFetch('/ai/stop', { method: 'POST' });
-        setStatusNotice('Đã dừng Camera AI');
+        setAiState((prev) => ({
+          ...prev,
+          running: false,
+          fps: 0,
+          person_fps: 0,
+          customer_detected: false,
+          customer_count: 0,
+          detections_count: 0,
+          product_counts: {}
+        }));
+        setShelfFrameLoaded(false);
+        setPersonFrameLoaded(false);
+        setStatusNotice('Đã tắt Camera AI và giải phóng camera!');
       } else {
         const res = await apiFetch('/ai/start', {
           method: 'POST',

@@ -2,6 +2,7 @@ import React from 'react';
 import { formatVND } from '../../services/api';
 import {
   Radio,
+  Wifi,
   FileText,
   Users,
   CreditCard,
@@ -53,26 +54,61 @@ export default function AdminRfidGateTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-          {/* Web Serial Connect Button */}
+          {/* Wireless ESP32 RFID Wi-Fi MQTT Status Badge */}
+          {(() => {
+            const mr = gateData?.mqttReader;
+            if (mr?.online) {
+              return (
+                <div
+                  className={`flex items-center gap-2 px-3.5 py-2 rounded-2xl text-xs font-bold border ${
+                    mr.rfid_ready === false
+                      ? 'bg-amber-50 border-amber-300 text-amber-800'
+                      : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                  }`}
+                  title={`ESP32 RFID không dây (${mr.device_id || 'RFID_GATE_01'}) · ${mr.mode || 'MQTT'}${mr.ip ? ` · IP ${mr.ip}` : ''}`}
+                >
+                  <span className={`w-2.5 h-2.5 rounded-full ${mr.rfid_ready === false ? 'bg-amber-500' : 'bg-emerald-500 animate-ping'}`} />
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>
+                    {mr.rfid_ready === false
+                      ? `RFID MQTT Online · Kiểm tra dây RC522`
+                      : `RFID Wi-Fi MQTT Online${mr.ip ? ` (${mr.ip})` : ''}`}
+                  </span>
+                </div>
+              );
+            }
+            return (
+              <div
+                className="flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-semibold bg-slate-50 border border-slate-200 text-slate-500"
+                title="Cắm nguồn cho ESP32 RFID đã nạp firmware MQTT (topic store/gate/rfid) để tự động kết nối không dây"
+              >
+                <Wifi className="w-3.5 h-3.5 text-slate-400" />
+                <span>Wi-Fi MQTT: Chờ ESP32 RFID</span>
+              </div>
+            );
+          })()}
+
+          {/* Optional USB Web Serial Fallback Button */}
           {rfidPortConnected ? (
-            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-300 px-3.5 py-2 rounded-2xl text-xs font-bold text-emerald-800">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-ping" />
-              <span>ESP32 RFID Đang Kết Nối (115200 baud)</span>
+            <div className="flex items-center gap-2 bg-blue-50 border border-blue-200 px-3.5 py-2 rounded-2xl text-xs font-bold text-blue-800">
+              <span className="w-2 h-2 rounded-full bg-blue-500" />
+              <span>USB Serial (115200)</span>
               <button
                 onClick={disconnectRfidSerial}
-                className="ml-2 px-2.5 py-1 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-xl transition"
+                className="ml-1 px-2 py-0.5 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 rounded-lg transition"
               >
-                Ngắt kết nối
+                Ngắt USB
               </button>
             </div>
           ) : (
             <button
               onClick={connectRfidSerial}
               disabled={rfidPortConnecting}
-              className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-bold transition shadow-sm"
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 hover:bg-blue-600 text-slate-700 hover:text-white rounded-2xl text-xs font-bold transition border border-slate-200"
+              title="Chỉ dùng dự phòng nếu muốn cắm cáp USB trực tiếp vào máy tính thay cho Wi-Fi MQTT"
             >
-              <Radio className="w-4 h-4" />
-              <span>{rfidPortConnecting ? 'Đang kết nối COM...' : 'Kết Nối Đầu Đọc RFID USB'}</span>
+              <Radio className="w-3.5 h-3.5" />
+              <span>{rfidPortConnecting ? 'Đang kết nối...' : 'Kết nối USB (dự phòng)'}</span>
             </button>
           )}
 

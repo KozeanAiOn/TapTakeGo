@@ -48,6 +48,8 @@ doc_paragraphs.txt
 .DS_Store
 Thumbs.db
 *.log
+*.pid
+logs/
 npm-debug.log*
 .vscode/
 .idea/

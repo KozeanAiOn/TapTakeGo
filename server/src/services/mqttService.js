@@ -8,7 +8,7 @@ import {
   registerMQTTPublisher,
   emitRealtime
 } from './cartService.js';
-import { processScan } from './gateService.js';
+import { processScan, updateRfidMqttStatus } from './gateService.js';
 
 let aedesInstance = null;
 let brokerServer = null;
@@ -79,6 +79,9 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
       clientInstance.subscribe('store/gate/rfid', (err) => {
         if (!err) console.log(' Subscribed to topic: store/gate/rfid');
       });
+      clientInstance.subscribe('store/gate/status', (err) => {
+        if (!err) console.log(' Subscribed to topic: store/gate/status');
+      });
     });
 
     clientInstance.on('message', async (topic, message) => {
@@ -147,11 +150,30 @@ export async function initMQTT(brokerUrl = 'mqtt://127.0.0.1:1883', port = 1883)
             resolveAckWaiters(cleanSlotId, ackRecord);
             emitRealtime('scale_command_ack', ackRecord);
           }
+        } else if (topic === 'store/gate/status') {
+          updateRfidMqttStatus(payload);
         } else if (topic === 'store/gate/entry' || topic === 'store/gate/exit' || topic === 'store/gate/rfid') {
-          // Hardware RFID scanner sends: { "uid": "4F BC 4B 41" } or { "rfid_card_id": "..." }
+          // Ignore server-originated gate unlock commands ({ command: 'OPEN', ... }) to avoid self-echo loop
+          if (payload.command) return;
+          // Hardware RFID scanner sends: { "uid": "4F BC 4B 41", "device_id": "RFID_GATE_01" }
           const cardUid = payload.uid || payload.rfid_card_id || payload.card_id;
           if (cardUid) {
-            await processScan({ uid: String(cardUid), source: 'MQTT' });
+            updateRfidMqttStatus({
+              device_id: payload.device_id || payload.reader_id || 'RFID_GATE_01',
+              online: true,
+              rfid_ready: true
+            });
+            const scanResult = await processScan({ uid: String(cardUid), source: 'MQTT' });
+            if (scanResult && !scanResult.ignored) {
+              const fbType = scanResult.unregistered
+                ? 'UNREGISTERED'
+                : (scanResult.mode || (scanResult.ok ? 'ENTRY' : 'ERROR'));
+              publishMQTT('store/gate/feedback', {
+                ok: Boolean(scanResult.ok),
+                type: fbType,
+                uid: scanResult.uid || scanResult.event?.uid || String(cardUid)
+              });
+            }
           }
         }
       } catch (err) {

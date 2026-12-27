@@ -1,14 +1,20 @@
 """
-Tap Take Go - Soft-Drink Dataset Collector & RTX 3050 Fine-Tuner
-Uses Camo (or any OpenCV camera) to quickly collect labeled soft-drink images
-(rotated 360, side-by-side, stacked vertically, hand-occluded, negative desk backgrounds)
-and fine-tunes YOLO11n into ai/models/products_best.pt.
+Tap Take Go - Soft-Drink Dataset Collector & RTX 3050 Fine-Tuner (Acrylic Shelf Ready)
+Automatically resolves Iriun Webcam / USB Webcam, keeps un-mirrored orientation matching
+live camera_ai_service.py, supports 1-key Undo (U) & safe backup archive (--fresh / D),
+and exports CUDA FP16 ONNX immediately after fine-tuning for 30 FPS inference.
 """
 import argparse
+import os
 import random
+import re
 import shutil
+import subprocess
 import time
+from datetime import datetime
 from pathlib import Path
+
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 
 import cv2
 import torch
@@ -34,6 +40,64 @@ PALETTE = [
     (200, 160, 255),
     (180, 255, 220),
 ]
+
+
+def detect_windows_cameras():
+    cams = []
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            encoding="utf-8",
+            errors="replace",
+        )
+        output = (proc.stderr or "") + "\n" + (proc.stdout or "")
+        idx = 0
+        for line in output.splitlines():
+            m = re.search(r'"([^"]+)"\s*\(video\)', line)
+            if m:
+                cams.append({"index": idx, "name": m.group(1).strip()})
+                idx += 1
+    except Exception:
+        pass
+    return cams
+
+
+def resolve_camera_source(requested):
+    raw = str(requested or "iriun").strip().lower()
+    if raw.isdecimal():
+        return int(raw), f"Camera {raw}"
+    cams = detect_windows_cameras()
+    if raw in ("iriun", "auto"):
+        iriun = sorted(
+            [c for c in cams if "iriun" in c["name"].lower()],
+            key=lambda x: ("#2" in x["name"], x["index"]),
+        )
+        if iriun:
+            return iriun[0]["index"], iriun[0]["name"]
+        return 3, "Iriun Webcam (fallback 3)"
+    if raw == "usb":
+        non_virt = [
+            c for c in cams
+            if not any(k in c["name"].lower() for k in ("iriun", "obs", "virtual", "camo", "droidcam"))
+        ]
+        if non_virt:
+            return non_virt[0]["index"], non_virt[0]["name"]
+        return 0, "USB Webcam (fallback 0)"
+    return requested, str(requested)
+
+
+def archive_old_raw_dataset():
+    imgs = list((RAW_DIR / "images").glob("*.jpg")) if (RAW_DIR / "images").is_dir() else []
+    if not imgs:
+        return None
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    backup_dir = RAW_DIR.parent / f"drinks_raw_backup_{stamp}"
+    shutil.move(str(RAW_DIR), str(backup_dir))
+    print(f"[DATASET] Da cat {len(imgs)} anh cu sang thu muc sao luu: {backup_dir}")
+    return backup_dir
 
 
 def load_or_init_classes(cli_classes):
@@ -66,7 +130,7 @@ def save_sample(frame, boxes, classes):
         if bw > 0.01 and bh > 0.01:
             lines.append(f"{cls_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
     lbl_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
-    return len(lines)
+    return img_path, lbl_path, len(lines)
 
 
 def build_yolo_dataset(classes, val_ratio=0.15, seed=42):
@@ -74,7 +138,6 @@ def build_yolo_dataset(classes, val_ratio=0.15, seed=42):
     if len(images) < 10:
         raise RuntimeError(f"Can it nhat 10 anh de train (hien co {len(images)} anh trong {RAW_DIR / 'images'}).")
 
-    # Keep only class IDs that actually appear at least once, or preserve full classes list
     if DATASET_DIR.exists():
         shutil.rmtree(DATASET_DIR)
     for split in ("train", "val"):
@@ -131,10 +194,14 @@ def train_model(classes, epochs=60, imgsz=640, batch=16):
         exist_ok=True,
         mosaic=1.0,
         mixup=0.15,
-        erasing=0.35,
-        degrees=10.0,
-        scale=0.35,
-        hsv_v=0.4,
+        copy_paste=0.20,
+        erasing=0.25,
+        fliplr=0.0,       # Giu chieu chu logo tren lon giong camera ke hang thuc te
+        degrees=8.0,
+        translate=0.15,
+        scale=0.45,
+        hsv_s=0.65,
+        hsv_v=0.45,       # Chong choi den ban / phan chieu hop mica
         patience=20,
         workers=2,
     )
@@ -151,17 +218,30 @@ def train_model(classes, epochs=60, imgsz=640, batch=16):
 
     shutil.copy2(trained_best, prod_path)
     shutil.copy2(trained_best, MODELS_DIR / "best.pt")
-    stale_onnx = MODELS_DIR / "products_best_fp16.onnx"
-    if stale_onnx.is_file():
-        stale_onnx.unlink(missing_ok=True)
+
+    # Re-export CUDA FP16 ONNX ngay sau khi train de dat 30 FPS tuc thi
+    onnx_path = MODELS_DIR / "products_best_fp16.onnx"
+    if onnx_path.is_file():
+        onnx_path.unlink(missing_ok=True)
+    if torch.cuda.is_available():
+        try:
+            print("[TRAIN] Dang xuat CUDA FP16 ONNX de chay 30 FPS...")
+            exp_m = YOLO(str(prod_path))
+            exported = exp_m.export(format="onnx", imgsz=imgsz, half=True, simplify=False, device=0)
+            exp_p = Path(exported)
+            if exp_p.is_file() and exp_p.resolve() != onnx_path.resolve():
+                exp_p.replace(onnx_path)
+            print(f"[TRAIN] Da xuat ONNX FP16 thanh cong: {onnx_path}")
+        except Exception as e:
+            print(f"[TRAIN] Luu y xuat ONNX (se tu xuat lai khi bat Camera AI): {e}")
+
     print(f"[TRAIN] HOAN TAT! Da cap nhat model nuoc ngot moi tai: {prod_path}")
     return prod_path
 
 
 def open_live_camera(source):
-    """Open camera preferring backends that actually produce non-black frames (fixes Camo DSHOW black screen)."""
     live = isinstance(source, int)
-    attempts = [cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY] if live else [cv2.CAP_ANY]
+    attempts = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY] if live else [cv2.CAP_ANY]
     for api in attempts:
         cap = cv2.VideoCapture(source, api)
         if not cap.isOpened():
@@ -180,12 +260,13 @@ def open_live_camera(source):
     return None
 
 
-def run_collector(source, classes, epochs, mirror=True):
+def run_collector(source, cam_label, classes, epochs, mirror=False):
     cap = open_live_camera(source)
     if cap is None:
-        raise RuntimeError(f"Khong mo duoc camera source {source} (hoac camera chi tra anh den). Hay tat Camera AI tren Web va kiem tra Camo Studio!")
+        raise RuntimeError(
+            f"Khong mo duoc camera {cam_label} (index {source}). Hay tat Camera AI dang chay tren Web/PowerShell truoc!"
+        )
 
-    # Optional pre-annotator from existing model
     helper_model = None
     helper_map = {}
     prod_weights = MODELS_DIR / "products_best.pt"
@@ -198,12 +279,14 @@ def run_collector(source, classes, epochs, mirror=True):
 
     active_cls = 0
     mirror_view = mirror
-    boxes = []  # list of [cls_id, x1, y1, x2, y2] in 960px display space
+    boxes = []
+    saved_history = []  # stack of lists of (img_path, lbl_path) for 1-key Undo (U)
     drag_start = None
     drag_now = None
     burst_left = 0
+    burst_batch = []
     last_burst_ts = 0.0
-    status_note = "Keo chuot khoanh lon -> Nhan S luu 1 anh, B chup 20 anh khi xoay/che tay, T de Train!"
+    status_note = f"Cam: {cam_label} | Keo chuot khoanh TUNG LON RIENG -> Nhan S luu, B chup 10 anh, U hoan tac, T de Train!"
     total_saved = len(list((RAW_DIR / "images").glob("*.jpg")))
 
     win = "Tap Take Go - Drink Dataset Collector"
@@ -247,16 +330,22 @@ def run_collector(source, classes, epochs, mirror=True):
             clean_frame = frame.copy()
             vis = frame.copy()
 
-            # Burst recording (captures 20 occluded/moving-hand frames automatically)
+            # Safe burst recording (10 frames; keep cans strictly inside boxes!)
             now = time.perf_counter()
-            if burst_left > 0 and (now - last_burst_ts) >= 0.18:
-                save_sample(clean_frame, boxes, classes)
+            if burst_left > 0 and (now - last_burst_ts) >= 0.25:
+                ip, lp, _ = save_sample(clean_frame, boxes, classes)
+                burst_batch.append((ip, lp))
                 total_saved += 1
                 burst_left -= 1
                 last_burst_ts = now
-                status_note = f"Dang chup lien tiep... con {burst_left} anh (Hay dua tay che/xoay nhe lon)"
+                status_note = f"DANG CHUP LIEN TIEP ({10 - burst_left}/10) - GIU YEN VI TRI LON TRONG KHUNG!"
                 if burst_left == 0:
-                    status_note = f"Da luu xong chuoi 20 anh! Tong: {total_saved} anh."
+                    saved_history.append(list(burst_batch))
+                    burst_batch.clear()
+                    status_note = f"Da luu 10 anh (nhan U neu muon hoan tac). Tong: {total_saved} anh."
+
+            if burst_left > 0:
+                cv2.rectangle(vis, (2, 58), (vis.shape[1] - 3, vis.shape[0] - 30), (0, 0, 255), 3)
 
             for idx, (cid, x1, y1, x2, y2) in enumerate(boxes):
                 col = PALETTE[cid % len(PALETTE)]
@@ -268,19 +357,24 @@ def run_collector(source, classes, epochs, mirror=True):
                 col = PALETTE[active_cls % len(PALETTE)]
                 cv2.rectangle(vis, drag_start, drag_now, col, 2)
 
-            # HUD header + class bar
             cv2.rectangle(vis, (0, 0), (vis.shape[1], 56), (20, 20, 26), -1)
             cls_bar = "  ".join(
                 f"[{i+1}:{name}]" if i == active_cls else f"{i+1}:{name}"
                 for i, name in enumerate(classes[:9])
             )
-            cv2.putText(vis, f"Dang chon: {classes[active_cls]} | Tong anh: {total_saved} | Lat guong(M): {'BAT' if mirror_view else 'TAT'} | {cls_bar}",
-                        (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 230, 255), 1, cv2.LINE_AA)
-            cv2.putText(vis, "S: Luu 1 | B: Chup 20 | N: Nen trong | M: Lat trai/phai | A: Goi y | X/C: Xoa | T: TRAIN | Q: Thoat",
-                        (10, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 220, 220), 1, cv2.LINE_AA)
+            cv2.putText(
+                vis,
+                f"Loai: {classes[active_cls]} | Tong: {total_saved} anh | Lat(M): {'BAT' if mirror_view else 'TAT'} | {cls_bar}",
+                (10, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (0, 230, 255), 1, cv2.LINE_AA,
+            )
+            cv2.putText(
+                vis,
+                "S: Luu 1 | B: Chup 10 | N: Ke trong | U: Hoan tac | A: Goi y | X/C: Xoa box | T: TRAIN | Q: Thoat",
+                (10, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 220, 220), 1, cv2.LINE_AA,
+            )
 
             cv2.rectangle(vis, (0, vis.shape[0] - 28), (vis.shape[1], vis.shape[0]), (20, 20, 26), -1)
-            cv2.putText(vis, status_note, (10, vis.shape[0] - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (120, 255, 160), 1, cv2.LINE_AA)
+            cv2.putText(vis, status_note, (10, vis.shape[0] - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (120, 255, 160), 1, cv2.LINE_AA)
 
             cv2.imshow(win, vis)
             key = cv2.waitKey(15) & 0xFF
@@ -297,25 +391,42 @@ def run_collector(source, classes, epochs, mirror=True):
             elif key == ord("c"):
                 boxes.clear()
                 status_note = "Da xoa tat ca box tren khung."
+            elif key == ord("u"):
+                if saved_history:
+                    last_batch = saved_history.pop()
+                    removed = 0
+                    for ip, lp in last_batch:
+                        if ip.is_file():
+                            ip.unlink(missing_ok=True)
+                            removed += 1
+                        if lp.is_file():
+                            lp.unlink(missing_ok=True)
+                    total_saved = max(0, total_saved - removed)
+                    status_note = f"Da hoan tac xoa {removed} anh vua chup! Con lai: {total_saved} anh."
+                else:
+                    status_note = "Khong co anh vua chup nao de hoan tac."
             elif key in (ord("s"), 32):
                 if boxes:
-                    save_sample(clean_frame, boxes, classes)
+                    ip, lp, n_b = save_sample(clean_frame, boxes, classes)
+                    saved_history.append([(ip, lp)])
                     total_saved += 1
-                    status_note = f"Da luu 1 anh ({len(boxes)} box). Tong: {total_saved} anh."
+                    status_note = f"Da luu 1 anh ({n_b} box). Tong: {total_saved} anh."
                 else:
-                    status_note = "Chua co box nao! Keo chuot khoanh lon hoac nhan N de luu anh nen trong."
+                    status_note = "Chua khoanh lon nao! Keo chuot khoanh tung lon hoac nhan N de luu ke trong."
             elif key == ord("n"):
-                save_sample(clean_frame, [], classes)
+                ip, lp, _ = save_sample(clean_frame, [], classes)
+                saved_history.append([(ip, lp)])
                 total_saved += 1
-                status_note = f"Da luu anh NEN TRONG (khong co lon). Tong: {total_saved} anh."
+                status_note = f"Da luu anh KE MICA TRONG (0 lon). Tong: {total_saved} anh."
             elif key == ord("b"):
                 if boxes:
-                    burst_left = 20
+                    burst_left = 10
+                    burst_batch.clear()
                     last_burst_ts = 0.0
                 else:
-                    status_note = "Hay khoanh box quanh lon truoc khi nhan B!"
+                    status_note = "Hay khoanh box quanh tung lon truoc khi nhan B!"
             elif key == ord("a") and helper_model is not None and helper_map:
-                res = helper_model(clean_frame, conf=0.30, classes=list(helper_map.keys()), verbose=False)[0]
+                res = helper_model(clean_frame, conf=0.25, iou=0.65, classes=list(helper_map.keys()), verbose=False)[0]
                 boxes.clear()
                 if res.boxes is not None:
                     for b in res.boxes:
@@ -323,7 +434,7 @@ def run_collector(source, classes, epochs, mirror=True):
                         if cid is not None:
                             x1, y1, x2, y2 = [int(v) for v in b.xyxy[0].tolist()]
                             boxes.append([cid, x1, y1, x2, y2])
-                status_note = f"Tu goi y duoc {len(boxes)} box (ban co the chinh/xoa bang X)."
+                status_note = f"Goi y duoc {len(boxes)} box (kiem tra ky va xoa box lech bang X/C!)."
             elif key == ord("m"):
                 mirror_view = not mirror_view
                 boxes.clear()
@@ -340,19 +451,23 @@ def run_collector(source, classes, epochs, mirror=True):
 
 def main():
     parser = argparse.ArgumentParser(description="Tap Take Go Soft-Drink Collector & Trainer")
-    parser.add_argument("--source", default="1", help="Camera index (default 1 for Camo)")
+    parser.add_argument("--source", default="iriun", help='Camera source: "iriun", "usb", or numeric index')
     parser.add_argument("--classes", default="", help="Comma-separated drink classes")
     parser.add_argument("--train", action="store_true", help="Train directly from collected images")
+    parser.add_argument("--fresh", action="store_true", help="Archive existing drinks_raw to backup before collecting fresh shelf data")
     parser.add_argument("--epochs", type=int, default=60, help="Training epochs")
-    parser.add_argument("--no-mirror", action="store_true", help="Disable horizontal mirror flip")
+    parser.add_argument("--mirror", action="store_true", help="Enable horizontal mirror flip (off by default to match live shelf cam)")
     args = parser.parse_args()
+
+    if args.fresh:
+        archive_old_raw_dataset()
 
     classes = load_or_init_classes(args.classes)
     if args.train:
         train_model(classes, epochs=args.epochs)
     else:
-        src = int(args.source) if str(args.source).isdecimal() else args.source
-        run_collector(src, classes, args.epochs, mirror=(not args.no_mirror))
+        src, cam_label = resolve_camera_source(args.source)
+        run_collector(src, cam_label, classes, args.epochs, mirror=args.mirror)
 
 
 if __name__ == "__main__":

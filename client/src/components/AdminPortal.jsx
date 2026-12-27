@@ -273,6 +273,10 @@ export default function AdminPortal() {
         setStatusMsg(payload.message);
       }
     };
+    const onRfidMqttStatus = (status) => {
+      if (!status) return;
+      setGateData((prev) => ({ ...prev, mqttReader: status }));
+    };
 
     const onScaleCameraUnmatched = (payload) => {
       if (payload?.message) {
@@ -304,6 +308,7 @@ export default function AdminPortal() {
     socket.on('cart_updated', onCartUpdated);
     socket.on('users_status_updated', onUsersUpdated);
     socket.on('gate_scan_event', onGateScan);
+    socket.on('rfid_mqtt_status', onRfidMqttStatus);
     socket.on('scale_camera_unmatched', onScaleCameraUnmatched);
     socket.on('sensor_health_alert', onSensorHealthAlert);
 
@@ -317,6 +322,7 @@ export default function AdminPortal() {
       socket.off('cart_updated', onCartUpdated);
       socket.off('users_status_updated', onUsersUpdated);
       socket.off('gate_scan_event', onGateScan);
+      socket.off('rfid_mqtt_status', onRfidMqttStatus);
       socket.off('scale_camera_unmatched', onScaleCameraUnmatched);
       socket.off('sensor_health_alert', onSensorHealthAlert);
       usbKeepReadingRef.current = false;
@@ -711,12 +717,24 @@ export default function AdminPortal() {
     try {
       if (aiState.running) {
         await apiFetch('/ai/stop', { method: 'POST' });
-        setStatusMsg('Đã dừng Camera AI');
+        setAiState((prev) => ({
+          ...prev,
+          running: false,
+          fps: 0,
+          person_fps: 0,
+          customer_detected: false,
+          customer_count: 0,
+          detections_count: 0,
+          detections: [],
+          product_counts: {}
+        }));
+        setStatusMsg('Đã tắt Camera AI và giải phóng camera!');
       } else {
         const res = await apiFetch('/ai/start', {
           method: 'POST',
           body: JSON.stringify(aiConfigForm)
         });
+        setStreamKey(Date.now());
         setStatusMsg(res.message || 'Đã khởi động Camera AI');
       }
       setTimeout(fetchAiStatus, 800);

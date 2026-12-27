@@ -1,21 +1,65 @@
-// TAP TAKE GO - ESP32 Dev Module + RC522 -> USB Serial JSON
-// Giu nguyen chan hien tai: SDA=22, SCK=19, MOSI=23, MISO=25, RST=21
-// Nguon RC522 bat buoc cam 3V3 (KHONG cam 5V/VIN)
+/*
+ * ==============================================================================
+ *  TAP TAKE GO - FIRMWARE CONG RFID RC522 KHONG DAY (WIFI + MQTT)
+ * ==============================================================================
+ *  - Chay doc lap tren 1 con ESP32 rieng biet, chi can cap nguon 5V (sac dien thoai
+ *    hoac pin du phong) - KHONG CAN cam cap USB vao Raspberry Pi hay Laptop!
+ *  - Giao tiep: WiFi + MQTT (Broker tich hop san trong Tap Take Go Server, port 1883)
+ *  - Van in JSON ra USB Serial (115200 baud) de debug / du phong khi mat WiFi.
+ *
+ *  SO DO CAM DAY RC522 -> ESP32 (GIU NGUYEN CHAN HIEN TAI):
+ *   - 3.3V -> 3V3   (BAT BUOC 3V3, KHONG CAM 5V/VIN)
+ *   - GND  -> GND
+ *   - SDA  -> GPIO 22 (D22)
+ *   - SCK  -> GPIO 19 (D19)
+ *   - MOSI -> GPIO 4  (D4)
+ *   - MISO -> GPIO 25 (D25)
+ *   - RST  -> GPIO 21 (D21)
+ *   - IRQ  -> De trong
+ *
+ *  (Neu cam sang bo ESP32 moi muon dung chan VSPI chuan, chi can doi 5 dong #define
+ *   ben duoi thanh: SS=5, SCK=18, MOSI=23, MISO=19, RST=22)
+ * ==============================================================================
+ */
 
 #include <Arduino.h>
+#include <WiFi.h>
+#include <PubSubClient.h>
 #include <SPI.h>
 #include <MFRC522.h>
 
+// ==============================================================================
+// 1. CAU HINH WIFI & MQTT (CHINH SUA TAI DAY - GIONG FILE LOADCELL)
+// ==============================================================================
+const char* DEVICE_ID           = "RFID_GATE_01";
+const char* WIFI_SSID           = "Minh Hien";     // <-- Ten WiFi cua ban
+const char* WIFI_PASSWORD       = "Khongbiet";     // <-- Mat khau WiFi cua ban
+
+// IP cua Raspberry Pi (hoac May tinh) dang chay Tap Take Go Server (cong 1883)
+const char* MQTT_SERVER         = "192.168.1.184";
+const int   MQTT_PORT           = 1883;
+
+const char* MQTT_RFID_TOPIC     = "store/gate/rfid";
+const char* MQTT_STATUS_TOPIC   = "store/gate/status";
+const char* MQTT_FEEDBACK_TOPIC = "store/gate/feedback";
+
+// ==============================================================================
+// 2. CAU HINH CHAN RC522 & LED BAO TRANG THAI
+// ==============================================================================
 #define SS_PIN   22
 #define SCK_PIN  19
 #define MOSI_PIN 4
 #define MISO_PIN 25
 #define RST_PIN  21
+#define LED_PIN  2   // LED xanh co san tren board ESP32 DevKit
 
-const unsigned long SCAN_COOLDOWN_MS = 3000UL; // 3 giay chong quet trung lap
+const unsigned long SCAN_COOLDOWN_MS    = 3000UL;  // 3 giay chong quet trung lap
+const unsigned long HEARTBEAT_INTERVAL  = 15000UL; // Gui trang thai online moi 15 giay
 const byte MAX_RECENT_UIDS = 64;
 
 MFRC522 rfid(SS_PIN, RST_PIN);
+WiFiClient espClient;
+PubSubClient mqttClient(espClient);
 
 struct RecentScan {
   String uid;
@@ -28,8 +72,26 @@ bool ready = false;
 bool useSoftSpi = false;
 byte chipVersion = 0;
 unsigned long lastRetryMs = 0;
+unsigned long lastMqttRetryMs = 0;
+unsigned long lastHeartbeatMs = 0;
+unsigned long lastWifiLogMs = 0;
+bool wifiWasConnected = false;
 
-// ==================== BIT-BANG SOFTWARE SPI (~200 kHz) ====================
+// ==============================================================================
+// 3. LED BAO HIEU NHANH (KHONG LAM TRE QUET THE)
+// ==============================================================================
+void blinkLed(int times, int onMs = 90, int offMs = 70) {
+  for (int i = 0; i < times; i++) {
+    digitalWrite(LED_PIN, HIGH);
+    delay(onMs);
+    digitalWrite(LED_PIN, LOW);
+    if (i + 1 < times) delay(offMs);
+  }
+}
+
+// ==============================================================================
+// 4. BIT-BANG SOFTWARE SPI (~200 kHz) DU PHONG KHI DAY CAM BI NHIEU
+// ==============================================================================
 static inline byte softSpiTransfer(byte data) {
   byte rx = 0;
   for (int i = 7; i >= 0; i--) {
@@ -74,7 +136,7 @@ bool verifySoftChip() {
 
   // Kiem tra FIFO thuc te: chong nhieu chan MISO tha noi (khong cam module)
   softWriteReg(MFRC522::CommandReg, MFRC522::PCD_Idle);
-  softWriteReg(MFRC522::FIFOLevelReg, 0x80); // Flush FIFO
+  softWriteReg(MFRC522::FIFOLevelReg, 0x80);
   softWriteReg(MFRC522::FIFODataReg, 0xAA);
   softWriteReg(MFRC522::FIFODataReg, 0x55);
   if (softReadReg(MFRC522::FIFOLevelReg) != 2) return false;
@@ -88,7 +150,7 @@ bool verifySoftChip() {
 bool softPcdInit(byte &verOut) {
   pinMode(SCK_PIN, OUTPUT);
   pinMode(MOSI_PIN, OUTPUT);
-  pinMode(MISO_PIN, INPUT_PULLDOWN); // Giu muc 0 khi rut day, tranh nhieu ao
+  pinMode(MISO_PIN, INPUT_PULLDOWN);
   pinMode(SS_PIN, OUTPUT);
   digitalWrite(SCK_PIN, LOW);
   digitalWrite(SS_PIN, HIGH);
@@ -122,7 +184,7 @@ bool softTransceive(byte *sendData, byte sendLen, byte *backData, byte *backLen,
   }
   softWriteReg(MFRC522::BitFramingReg, validBits & 0x07);
   softWriteReg(MFRC522::CommandReg, MFRC522::PCD_Transceive);
-  softSetBitMask(MFRC522::BitFramingReg, 0x80); // StartSend
+  softSetBitMask(MFRC522::BitFramingReg, 0x80);
 
   unsigned long t0 = millis();
   while (millis() - t0 < 40) {
@@ -178,7 +240,9 @@ bool softReadUid(String &uidOut) {
   return true;
 }
 
-// ==================== HARDWARE + FALLBACK INIT ====================
+// ==============================================================================
+// 5. KHOI TAO RC522 (HARDWARE SPI -> TU DONG FALLBACK SOFTWARE SPI)
+// ==============================================================================
 void hardResetRc522() {
   pinMode(SS_PIN, OUTPUT);
   digitalWrite(SS_PIN, HIGH);
@@ -195,7 +259,7 @@ bool verifyHwChip() {
   if (v1 == 0x00 || v1 == 0xFF || v1 != v2) return false;
 
   rfid.PCD_WriteRegister(MFRC522::CommandReg, MFRC522::PCD_Idle);
-  rfid.PCD_WriteRegister(MFRC522::FIFOLevelReg, 0x80); // Flush FIFO
+  rfid.PCD_WriteRegister(MFRC522::FIFOLevelReg, 0x80);
   rfid.PCD_WriteRegister(MFRC522::FIFODataReg, 0xAA);
   rfid.PCD_WriteRegister(MFRC522::FIFODataReg, 0x55);
   if (rfid.PCD_ReadRegister(MFRC522::FIFOLevelReg) != 2) return false;
@@ -220,9 +284,7 @@ bool initRc522() {
     useSoftSpi = false;
     chipVersion = hwVer;
     ready = true;
-    Serial.print("{\"status\":\"RFID_READY\",\"mode\":\"HW_SPI\",\"version\":\"0x");
-    Serial.print(chipVersion, HEX);
-    Serial.println("\"}");
+    Serial.printf("{\"status\":\"RFID_READY\",\"mode\":\"HW_SPI\",\"version\":\"0x%02X\"}\n", chipVersion);
     return true;
   }
 
@@ -233,21 +295,117 @@ bool initRc522() {
   if (softPcdInit(swVer)) {
     useSoftSpi = true;
     ready = true;
-    Serial.print("{\"status\":\"RFID_READY\",\"mode\":\"SW_SPI\",\"version\":\"0x");
-    Serial.print(chipVersion, HEX);
-    Serial.println("\"}");
+    Serial.printf("{\"status\":\"RFID_READY\",\"mode\":\"SW_SPI\",\"version\":\"0x%02X\"}\n", chipVersion);
     return true;
   }
 
   ready = false;
-  Serial.print("{\"error\":\"RFID_CONNECTION_ERROR\",\"hw_ver\":\"0x");
-  Serial.print(hwVer, HEX);
-  Serial.print("\",\"sw_ver\":\"0x");
-  Serial.print(swVer, HEX);
-  Serial.println("\",\"pins\":\"3V3,GND,SDA22,SCK19,MOSI23,MISO25,RST21\"}");
+  Serial.printf(
+    "{\"error\":\"RFID_CONNECTION_ERROR\",\"hw_ver\":\"0x%02X\",\"sw_ver\":\"0x%02X\",\"pins\":\"3V3,GND,SDA%d,SCK%d,MOSI%d,MISO%d,RST%d\"}\n",
+    hwVer, swVer, SS_PIN, SCK_PIN, MOSI_PIN, MISO_PIN, RST_PIN
+  );
   return false;
 }
 
+// ==============================================================================
+// 6. WIFI + MQTT (GUI THE KHONG DAY & NHAN PHAN HOI DEN LED)
+// ==============================================================================
+void publishStatus(bool isOnline = true) {
+  if (!mqttClient.connected()) return;
+  char payload[240];
+  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("0.0.0.0");
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"device_id\":\"%s\",\"online\":%s,\"rfid_ready\":%s,\"mode\":\"%s\",\"version\":\"0x%02X\",\"ip\":\"%s\",\"rssi\":%ld}",
+    DEVICE_ID,
+    isOnline ? "true" : "false",
+    ready ? "true" : "false",
+    ready ? (useSoftSpi ? "SW_SPI" : "HW_SPI") : "DISCONNECTED",
+    chipVersion,
+    ipStr.c_str(),
+    (long)WiFi.RSSI()
+  );
+  mqttClient.publish(MQTT_STATUS_TOPIC, payload);
+  lastHeartbeatMs = millis();
+}
+
+void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  String msg;
+  msg.reserve(length + 1);
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  Serial.printf("<< [MQTT IN %s] %s\n", topic, msg.c_str());
+
+  // Nhay LED bao ket qua tu Server:
+  // - The hop le (ENTRY / EXIT / EXIT_CHECKOUT): nhay 1 lan dai
+  // - The chua dang ky (UNREGISTERED): nhay nhanh 3 lan
+  if (msg.indexOf("\"UNREGISTERED\"") >= 0 || msg.indexOf("\"ok\":false") >= 0) {
+    blinkLed(3, 60, 60);
+  } else if (msg.indexOf("\"ENTRY\"") >= 0 || msg.indexOf("\"EXIT\"") >= 0 || msg.indexOf("\"EXIT_CHECKOUT\"") >= 0) {
+    blinkLed(1, 220, 0);
+  }
+}
+
+void setupWiFi() {
+  Serial.printf("[WiFi] Dang ket noi toi: %s ...\n", WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+void ensureWiFiAndMQTT() {
+  unsigned long now = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    if (wifiWasConnected) {
+      wifiWasConnected = false;
+      Serial.println("[WiFi] Mat ket noi! Dang tu dong ket noi lai...");
+    }
+    if (now - lastWifiLogMs >= 5000UL) {
+      lastWifiLogMs = now;
+      Serial.printf("[WiFi] Dang cho ket noi toi %s...\n", WIFI_SSID);
+    }
+    return;
+  }
+
+  if (!wifiWasConnected) {
+    wifiWasConnected = true;
+    Serial.printf("[WiFi] Da ket noi! IP ESP32 RFID: %s (RSSI: %ld dBm)\n",
+                  WiFi.localIP().toString().c_str(), (long)WiFi.RSSI());
+  }
+
+  if (mqttClient.connected()) {
+    mqttClient.loop();
+    if (now - lastHeartbeatMs >= HEARTBEAT_INTERVAL) {
+      publishStatus(true);
+    }
+    return;
+  }
+
+  if (now - lastMqttRetryMs < 2500UL) return;
+  lastMqttRetryMs = now;
+
+  String clientId = String("TTG_RFID_") + DEVICE_ID + "_" + String(random(0xffff), HEX);
+  char willPayload[96];
+  snprintf(willPayload, sizeof(willPayload), "{\"device_id\":\"%s\",\"online\":false}", DEVICE_ID);
+
+  Serial.printf("[MQTT] Dang ket noi Broker %s:%d ...\n", MQTT_SERVER, MQTT_PORT);
+  if (mqttClient.connect(clientId.c_str(), MQTT_STATUS_TOPIC, 0, false, willPayload)) {
+    Serial.println("[MQTT] Da ket noi thanh cong! San sang gui the RFID khong day.");
+    mqttClient.subscribe(MQTT_FEEDBACK_TOPIC);
+    publishStatus(true);
+    blinkLed(2, 70, 70);
+  } else {
+    Serial.printf("[MQTT] Ket noi that bai (rc=%d). Thu lai sau 2.5s.\n", mqttClient.state());
+  }
+}
+
+// ==============================================================================
+// 7. CHONG QUET TRUNG LAP & DINH DANG MA UID
+// ==============================================================================
 bool acceptUID(const String &uid) {
   const unsigned long now = millis();
   int freeSlot = -1;
@@ -279,25 +437,48 @@ String formatHwUID() {
   return s;
 }
 
+// ==============================================================================
+// 8. SETUP & LOOP
+// ==============================================================================
 void setup() {
   Serial.begin(115200);
-  delay(1200);
-  Serial.println("{\"status\":\"ESP32_BOOT\",\"baud\":115200}");
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+  delay(800);
+
+  Serial.println("\n========================================================");
+  Serial.printf("  TAP TAKE GO - ESP32 RFID GATE (WIFI + MQTT): %s\n", DEVICE_ID);
+  Serial.printf("  RC522 Pins: SDA=%d SCK=%d MOSI=%d MISO=%d RST=%d (3V3)\n",
+                SS_PIN, SCK_PIN, MOSI_PIN, MISO_PIN, RST_PIN);
+  Serial.println("========================================================");
+
   initRc522();
   lastRetryMs = millis();
+
+  setupWiFi();
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  mqttClient.setCallback(mqttCallback);
+  mqttClient.setBufferSize(512);
+  espClient.setTimeout(1);
 }
 
 void loop() {
-  // Tu dong thu ket noi lai moi 3 giay neu RC522 bi long day
+  // 1. Duy tri WiFi & MQTT lien tuc (khong chan viec quet the)
+  ensureWiFiAndMQTT();
+
+  // 2. Tu dong thu ket noi lai RC522 moi 3 giay neu long day
   if (!ready) {
     if (millis() - lastRetryMs >= 3000UL) {
       lastRetryMs = millis();
-      initRc522();
+      if (initRc522()) {
+        publishStatus(true);
+      }
     }
-    delay(50);
+    delay(40);
     return;
   }
 
+  // 3. Doc the RFID
   String uid = "";
   bool gotCard = false;
 
@@ -315,6 +496,25 @@ void loop() {
 
   if (!gotCard || !acceptUID(uid)) return;
 
-  String out = "{\"uid\":\"" + uid + "\",\"reader_id\":\"ENTRANCE_01\",\"event\":\"SCAN_OK\"}";
-  Serial.println(out);
+  // 4. Dong goi JSON & gui ngay qua WiFi MQTT (dong thoi in Serial du phong)
+  char payload[180];
+  snprintf(
+    payload,
+    sizeof(payload),
+    "{\"uid\":\"%s\",\"device_id\":\"%s\",\"reader_id\":\"%s\",\"event\":\"SCAN_OK\"}",
+    uid.c_str(),
+    DEVICE_ID,
+    DEVICE_ID
+  );
+
+  if (mqttClient.connected()) {
+    mqttClient.publish(MQTT_RFID_TOPIC, payload);
+    Serial.print(">> [MQTT OUT] ");
+    Serial.println(payload);
+    blinkLed(1, 80, 0);
+  } else {
+    // Fallback USB Serial neu WiFi/MQTT chua ket noi
+    Serial.println(payload);
+    blinkLed(2, 40, 40);
+  }
 }
