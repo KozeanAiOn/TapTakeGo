@@ -219,6 +219,22 @@ export default function AdminAiCameraTab({
             />
             <span className="font-mono font-bold text-purple-300">{(aiConfigForm.conf * 100).toFixed(0)}%</span>
           </div>
+
+          {aiConfigForm.dual_cam && toggleCameraFlip && (
+            <button
+              type="button"
+              onClick={() => toggleCameraFlip('cross_cam_invert')}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition inline-flex items-center gap-1.5 ${
+                aiState.cross_cam_invert
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/60'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+              }`}
+              title="Đảo trục đối chiếu Trái ↔ Phải giữa Camera Kệ và Camera Khách khi 2 cam đặt ngược chiều nhau"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+              <span>Đảo trục 2 Cam: {aiState.cross_cam_invert ? 'BẬT' : 'TẮT'}</span>
+            </button>
+          )}
         </div>
 
         <button

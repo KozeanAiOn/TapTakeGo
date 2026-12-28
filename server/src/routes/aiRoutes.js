@@ -455,29 +455,38 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1, slotInfo
 
   // 3. Person Camera: who is NEAR THE SHELF and actively REACHING / GRABBING (arm motion within last 4.5s)?
   if (!aiCid && nearShelfPresent.length > 0) {
+    // Infer optional vertical tier hint from slotId for 2-tier vertical shelves (KH1_1 upper, KH1_2 lower)
+    const slotTierHint = slotId && /_1$/.test(slotId) ? 'upper' : (slotId && /_2$/.test(slotId) ? 'lower' : null);
+
+    const scoreReacher = (p) => {
+      const age = Number(p.last_reach_age_s ?? 99);
+      const rSc = Number(p.reach_score) || 0;
+      const rVel = Math.min(1.0, (Number(p.reach_velocity) || 0) / 1.4);
+      const tierBonus = slotTierHint && p.reach_tier === slotTierHint ? 0.12 : 0;
+      const activeBonus = p.reaching ? 0.35 : 0;
+      const recency = age <= 6 ? Math.exp(-age / 2.0) : 0;
+      return activeBonus + 0.35 * recency + 0.22 * rVel + 0.18 * rSc + tierBonus;
+    };
+
     const recentReachers = nearShelfPresent
       .filter((p) => p.reaching === true || (p.last_reach_age_s !== undefined && Number(p.last_reach_age_s) <= 4.5))
-      .sort((a, b) => {
-        const ra = a.reaching ? 1 : 0;
-        const rb = b.reaching ? 1 : 0;
-        if (ra !== rb) return rb - ra;
-        const ageDiff = (Number(a.last_reach_age_s) || 99) - (Number(b.last_reach_age_s) || 99);
-        if (Math.abs(ageDiff) > 0.6) return ageDiff;
-        return (Number(b.reach_score) || 0) - (Number(a.reach_score) || 0);
-      });
+      .map((p) => ({ person: p, burstScore: scoreReacher(p) }))
+      .sort((a, b) => b.burstScore - a.burstScore);
+
     if (recentReachers.length === 1) {
-      aiCid = recentReachers[0].customer_id;
+      aiCid = recentReachers[0].person.customer_id;
       matchReason = 'person_near_shelf_reach';
     } else if (recentReachers.length > 1) {
-      const first = recentReachers[0];
-      const second = recentReachers[1];
+      const first = recentReachers[0].person;
+      const second = recentReachers[1].person;
+      const scoreLead = recentReachers[0].burstScore - recentReachers[1].burstScore;
       const clearLead =
+        scoreLead >= 0.14 ||
         (first.reaching && !second.reaching) ||
-        ((Number(second.last_reach_age_s) || 99) - (Number(first.last_reach_age_s) || 99) >= 0.8) ||
-        ((Number(first.reach_score) || 0) - (Number(second.reach_score) || 0) >= 0.15);
+        ((Number(second.last_reach_age_s) || 99) - (Number(first.last_reach_age_s) || 99) >= 0.8);
       if (clearLead) {
         aiCid = first.customer_id;
-        matchReason = 'person_primary_reacher';
+        matchReason = `person_primary_reacher(lead=${scoreLead.toFixed(2)})`;
       }
     }
   }
@@ -980,6 +989,7 @@ router.post('/control', requireAdmin, async (req, res) => {
     shelf_flip_v,
     person_mirror,
     person_flip_v,
+    cross_cam_invert,
     dual_cam,
     person_source
   } = req.body || {};
@@ -1004,11 +1014,16 @@ router.post('/control', requireAdmin, async (req, res) => {
     aiConfig.person_flip_v = Boolean(person_flip_v);
     store.data.aiState.person_flip_v = aiConfig.person_flip_v;
   }
+  if (cross_cam_invert !== undefined) {
+    aiConfig.cross_cam_invert = Boolean(cross_cam_invert);
+    store.data.aiState.cross_cam_invert = aiConfig.cross_cam_invert;
+  }
   if (
     shelf_mirror !== undefined ||
     shelf_flip_v !== undefined ||
     person_mirror !== undefined ||
-    person_flip_v !== undefined
+    person_flip_v !== undefined ||
+    cross_cam_invert !== undefined
   ) {
     persistAiState();
   }
@@ -1023,6 +1038,7 @@ router.post('/control', requireAdmin, async (req, res) => {
   if (shelf_flip_v !== undefined) controlBody.shelf_flip_v = aiConfig.shelf_flip_v;
   if (person_mirror !== undefined) controlBody.person_mirror = aiConfig.person_mirror;
   if (person_flip_v !== undefined) controlBody.person_flip_v = aiConfig.person_flip_v;
+  if (cross_cam_invert !== undefined) controlBody.cross_cam_invert = aiConfig.cross_cam_invert;
   if (mirror !== undefined) controlBody.mirror = Boolean(mirror);
 
   try {

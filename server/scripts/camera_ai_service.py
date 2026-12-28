@@ -111,6 +111,7 @@ class AIState:
         self.shelf_flip_v = False
         self.person_mirror = True
         self.person_flip_v = False
+        self.cross_cam_invert = False  # Invert Left<->Right mapping between Shelf Cam and Person Cam
         self.device = "0" if torch.cuda.is_available() else "cpu"
         self.detections = []
         self.customer_detected = False
@@ -120,8 +121,9 @@ class AIState:
         self.customer_user_ids = {}
         self.store_active_users = []  # Authoritative in-store RFID customers: [{"user_id", "name"}]
         self.session_faces = {}       # Temporary SFace vectors learned after RFID entry for current visit
+        self.customer_sleeve_hists = {}  # Smoothed non-skin HSV sleeve/shirt color vectors per cid
         self.person_motion_state = {} # Track wrist motion per cid for grab/reach detection
-        self.person_reach_memory = {} # Recent arm-reach timestamps per cid
+        self.person_reach_memory = {} # Recent arm-reach timestamps & velocity bursts per cid
         self.enrolled_faces = {}
         self.face_encoder_ref = None
         self.face_infer_lock = threading.Lock()
@@ -588,6 +590,104 @@ def load_fast_yolo(pt_path, onnx_path, task, imgsz, use_cuda):
     return m, False
 
 
+def _hsv_clothing_hist_from_patch(bgr_patch):
+    """Build a 32-D clothing/sleeve HSV color signature (18 Hue + 6 Sat + 8 Val) while rejecting glare & bare skin."""
+    if bgr_patch is None or bgr_patch.size == 0 or bgr_patch.shape[0] < 6 or bgr_patch.shape[1] < 6:
+        return None
+    hsv = cv2.cvtColor(bgr_patch, cv2.COLOR_BGR2HSV)
+    ycrcb = cv2.cvtColor(bgr_patch, cv2.COLOR_BGR2YCrCb)
+    h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    y_ch, cr_ch, cb_ch = ycrcb[:, :, 0], ycrcb[:, :, 1], ycrcb[:, :, 2]
+    # Narrow bright-skin filter (YCrCb + HSV) so brown/beige/khaki sweatshirts are preserved!
+    is_bright_skin = (
+        (y_ch >= 125) & (cr_ch >= 136) & (cr_ch <= 170) & (cb_ch >= 84) & (cb_ch <= 124) &
+        (h_ch <= 19) & (s_ch >= 32) & (s_ch <= 135)
+    )
+    is_glare = (v_ch >= 248) & (s_ch <= 20)
+    valid = ~(is_bright_skin | is_glare)
+    # If the garment itself is tan/beige/camel, fall back to all non-glare pixels instead of returning None
+    if int(np.count_nonzero(valid)) < max(36, int(0.25 * h_ch.size)):
+        valid = ~is_glare
+    if int(np.count_nonzero(valid)) < 36:
+        return None
+    hv = h_ch[valid]
+    sv = s_ch[valid]
+    vv = v_ch[valid]
+    # Hue histogram weighted toward chromatic clothing pixels
+    chroma_mask = (sv >= 42) & (vv >= 35)
+    if int(np.count_nonzero(chroma_mask)) >= 16:
+        h_hist, _ = np.histogram(hv[chroma_mask], bins=18, range=(0, 180))
+        h_hist = h_hist.astype(np.float32)
+        h_hist /= max(1.0, float(h_hist.sum()))
+        # Scale hue contribution by chromatic pixel fraction so black/gray/white sleeves rely on V/S
+        chroma_ratio = min(1.0, float(np.count_nonzero(chroma_mask)) / max(1.0, float(hv.size)))
+        h_hist *= (0.45 + 0.55 * chroma_ratio)
+    else:
+        h_hist = np.zeros(18, dtype=np.float32)
+    s_hist, _ = np.histogram(sv, bins=6, range=(0, 256))
+    s_hist = (s_hist.astype(np.float32) / max(1.0, float(s_hist.sum()))) * 0.65
+    v_hist, _ = np.histogram(vv, bins=8, range=(0, 256))
+    v_hist = (v_hist.astype(np.float32) / max(1.0, float(v_hist.sum()))) * 0.90
+    vec = np.concatenate([h_hist, s_hist, v_hist])
+    norm = float(np.linalg.norm(vec))
+    return (vec / norm) if norm > 1e-6 else None
+
+
+def extract_sleeve_color_hist(frame, kp=None, box=None, arm_only=False):
+    """Extract non-skin sleeve/shirt HSV signature along visible arm segments or upper-torso sleeve bands."""
+    fh, fw = frame.shape[:2]
+    patches = []
+
+    def _add_segment_patch(p1, p2, radius_px=16):
+        x1, y1, c1 = float(p1[0]), float(p1[1]), float(p1[2])
+        x2, y2, c2 = float(p2[0]), float(p2[1]), float(p2[2])
+        if c1 < 0.32 or c2 < 0.32:
+            return
+        mx, my = int(round(0.5 * (x1 + x2))), int(round(0.5 * (y1 + y2)))
+        rx = max(10, min(36, int(round(radius_px))))
+        xa, xb = max(0, mx - rx), min(fw, mx + rx)
+        ya, yb = max(0, my - rx), min(fh, my + rx)
+        if (xb - xa) >= 10 and (yb - ya) >= 10:
+            patches.append(frame[ya:yb, xa:xb])
+
+    if kp is not None and len(kp) >= 11:
+        seg_rad = 18 if arm_only else 20
+        # Upper-arm sleeves (shoulder -> elbow) + forearms (elbow -> wrist)
+        _add_segment_patch(kp[5], kp[7], seg_rad)
+        _add_segment_patch(kp[6], kp[8], seg_rad)
+        _add_segment_patch(kp[7], kp[9], seg_rad - 2)
+        _add_segment_patch(kp[8], kp[10], seg_rad - 2)
+
+    if not arm_only and box is not None:
+        x1, y1, x2, y2 = [int(round(float(v))) for v in box]
+        bw, bh = max(1, x2 - x1), max(1, y2 - y1)
+        # Outer left & right sleeve/shoulder strips of upper torso
+        sy1 = max(0, min(fh - 1, y1 + int(0.32 * bh)))
+        sy2 = max(sy1 + 1, min(fh, y1 + int(0.76 * bh)))
+        sw = max(10, int(0.24 * bw))
+        lx1, lx2 = max(0, x1 + int(0.05 * bw)), min(fw, x1 + int(0.05 * bw) + sw)
+        rx1, rx2 = max(0, x2 - int(0.05 * bw) - sw), min(fw, x2 - int(0.05 * bw))
+        if (lx2 - lx1) >= 8 and (sy2 - sy1) >= 12:
+            patches.append(frame[sy1:sy2, lx1:lx2])
+        if (rx2 - rx1) >= 8 and (sy2 - sy1) >= 12:
+            patches.append(frame[sy1:sy2, rx1:rx2])
+
+    hists = [h for h in (_hsv_clothing_hist_from_patch(p) for p in patches) if h is not None]
+    if not hists:
+        return None
+    avg = np.mean(hists, axis=0).astype(np.float32)
+    norm = float(np.linalg.norm(avg))
+    return (avg / norm) if norm > 1e-6 else None
+
+
+def compare_sleeve_hist(h1, h2):
+    """Cosine similarity in [0, 1] between two 32-D sleeve color signatures."""
+    if h1 is None or h2 is None:
+        return None
+    val = float(np.dot(h1, h2))
+    return max(0.0, min(1.0, val))
+
+
 def compute_shelf_proximity_and_reach(cid, box, kp, fw, fh, now_wall):
     """Estimate whether a customer is standing near the shelf and extending/moving their arm to grab an item."""
     x1, y1, x2, y2 = [float(v) for v in box]
@@ -600,6 +700,9 @@ def compute_shelf_proximity_and_reach(cid, box, kp, fw, fh, now_wall):
 
     reaching = False
     reach_score = 0.0
+    reach_velocity = 0.0
+    reach_dir_x = 0
+    reach_tier = "mid"
     if kp is not None and len(kp) >= 11:
         l_sh, r_sh = kp[5], kp[6]
         l_wr, r_wr = kp[9], kp[10]
@@ -619,20 +722,34 @@ def compute_shelf_proximity_and_reach(cid, box, kp, fw, fh, now_wall):
             extended_x = abs(wx - sh_cx) >= (0.62 * sh_w)
             moved = False
             move_dist = 0.0
-            if prev_m and side in prev_m.get("wrists", {}) and (now_wall - prev_m["ts"]) <= 0.6:
+            vel_norm = 0.0
+            if prev_m and side in prev_m.get("wrists", {}) and 0.02 <= (now_wall - prev_m["ts"]) <= 0.6:
+                dt = max(0.04, now_wall - prev_m["ts"])
                 px, py = prev_m["wrists"][side]
                 move_dist = ((wx - px) ** 2 + (wy - py) ** 2) ** 0.5
+                vel_norm = (move_dist / dt) / max(35.0, sh_w)
                 moved = move_dist >= max(16.0, 0.14 * sh_w)
             if near_shelf and (lifted or extended_x or moved):
                 reaching = True
                 sc = 0.45 + (0.25 if lifted else 0.0) + (0.20 if extended_x else 0.0) + min(0.25, move_dist / max(40.0, sh_w))
-                reach_score = max(reach_score, round(min(1.0, sc), 3))
+                if sc >= reach_score:
+                    reach_score = round(min(1.0, sc), 3)
+                    reach_dir_x = -1 if (wx - sh_cx) < (-0.20 * sh_w) else (1 if (wx - sh_cx) > (0.20 * sh_w) else 0)
+                    reach_tier = "upper" if wy <= (sh_y + 0.18 * sh_w) else ("lower" if wy >= (sh_y + 0.72 * sh_w) else "mid")
+                reach_velocity = max(reach_velocity, round(min(3.0, vel_norm), 3))
         state.person_motion_state[cid] = {"ts": now_wall, "wrists": cur_wrists}
 
     if reaching:
+        prev_mem = state.person_reach_memory.get(cid)
+        peak_vel = reach_velocity
+        if prev_mem and (now_wall - prev_mem.get("ts", 0)) <= 1.2:
+            peak_vel = max(peak_vel, float(prev_mem.get("reach_velocity", 0.0)) * 0.85)
         state.person_reach_memory[cid] = {
             "ts": now_wall,
             "reach_score": reach_score,
+            "reach_velocity": round(peak_vel, 3),
+            "reach_dir_x": reach_dir_x,
+            "reach_tier": reach_tier,
             "proximity_score": proximity_score,
         }
     mem = state.person_reach_memory.get(cid)
@@ -939,6 +1056,18 @@ def run_person_recognition(
                 near_sh, prox_sc, reach_flag, reach_sc, reach_age = compute_shelf_proximity_and_reach(
                     active_cid, obs.box, kp, fw, fh, now_wall
                 )
+                # Update smoothed sleeve/shirt HSV signature for cross-camera hand attribution
+                sleeve_h = extract_sleeve_color_hist(frame, kp=kp, box=obs.box, arm_only=False)
+                if sleeve_h is not None:
+                    with state.lock:
+                        old_h = state.customer_sleeve_hists.get(active_cid)
+                        if old_h is None:
+                            state.customer_sleeve_hists[active_cid] = sleeve_h
+                        else:
+                            blended = 0.78 * old_h + 0.22 * sleeve_h
+                            bn = float(np.linalg.norm(blended))
+                            state.customer_sleeve_hists[active_cid] = (blended / bn) if bn > 1e-6 else sleeve_h
+                rmem = state.person_reach_memory.get(active_cid) or {}
                 short_name = _ascii_label(custom_name)
                 if reach_flag:
                     label = f"{short_name} [DANG BOC]"
@@ -961,6 +1090,10 @@ def run_person_recognition(
                     "proximity_score": prox_sc,
                     "reaching": reach_flag,
                     "reach_score": reach_sc,
+                    "reach_velocity": round(float(rmem.get("reach_velocity", 0.0)), 3),
+                    "reach_dir_x": int(rmem.get("reach_dir_x", 0)),
+                    "reach_tier": str(rmem.get("reach_tier", "mid")),
+                    "has_sleeve_sig": active_cid in state.customer_sleeve_hists,
                     "last_reach_age_s": reach_age,
                     "x_norm": x_norm,
                 })
@@ -982,6 +1115,79 @@ def run_person_recognition(
     return person_boxes, customer_present, valid_people, customers_present
 
 
+def score_hand_to_shoppers(
+    active_cids,
+    arm_origin_x_norm,
+    hand_sleeve_hist,
+    reid_scores,
+    invert_horizontal,
+):
+    """Fuse 4 cross-camera cues (sleeve HSV color, Person Cam reach burst, arm entry vector, Re-ID) for multi-shopper attribution."""
+    with state.lock:
+        sleeve_map = {k: v.copy() for k, v in state.customer_sleeve_hists.items()}
+
+    scored = []
+    for c in active_cids:
+        cid = c["customer_id"]
+        num = 0.0
+        den = 0.0
+        parts = {}
+
+        # 1. Sleeve / shirt non-skin HSV match (strongest visual bridge across disconnected cameras!)
+        s_sleeve = compare_sleeve_hist(hand_sleeve_hist, sleeve_map.get(cid))
+        if s_sleeve is not None:
+            num += 0.38 * s_sleeve
+            den += 0.38
+            parts["sleeve"] = round(s_sleeve, 3)
+
+        # 2. Person Cam active reach & velocity burst recency
+        age = float(c.get("last_reach_age_s", 999.0))
+        r_sc = float(c.get("reach_score", 0.0))
+        r_vel = min(1.0, float(c.get("reach_velocity", 0.0)) / 1.4)
+        if c.get("reaching"):
+            s_reach = min(1.0, 0.55 + 0.30 * r_sc + 0.15 * r_vel)
+        elif age <= 5.0:
+            s_reach = min(1.0, (0.65 * max(0.35, r_sc) + 0.35 * r_vel) * float(np.exp(-age / 2.2)))
+        else:
+            s_reach = 0.05
+        num += 0.34 * s_reach
+        den += 0.34
+        parts["reach"] = round(s_reach, 3)
+
+        # 3. Horizontal arm-entry side alignment (elbow/shoulder origin vs orientation-corrected shopper x_norm)
+        px = float(c.get("x_norm", 0.5))
+        if invert_horizontal:
+            px = 1.0 - px
+        s_side = max(0.0, 1.0 - min(1.0, abs(px - arm_origin_x_norm) * 1.25))
+        num += 0.18 * s_side
+        den += 0.18
+        parts["side"] = round(s_side, 3)
+
+        # 4. Re-ID upper-torso appearance match if available
+        if reid_scores and cid in reid_scores:
+            s_reid = max(0.0, min(1.0, float(reid_scores[cid])))
+            num += 0.10 * s_reid
+            den += 0.10
+            parts["reid"] = round(s_reid, 3)
+
+        total = (num / den) if den > 1e-6 else 0.0
+        scored.append((round(total, 4), c, parts))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored:
+        return None, 0.0, 0.0, "none"
+    best_sc, best_c, best_parts = scored[0]
+    second_sc = scored[1][0] if len(scored) > 1 else 0.0
+    margin = round(best_sc - second_sc, 4)
+
+    # Anti-misbill guard: if 2+ shoppers are virtually tied with weak confidence, do NOT guess blindly!
+    if len(scored) >= 2 and margin < 0.075 and best_sc < 0.60:
+        return None, best_sc, margin, "ambiguous_tie"
+
+    top_cue = max(best_parts.items(), key=lambda kv: kv[1])[0] if best_parts else "fused"
+    return best_c, best_sc, margin, f"fused_{top_cue}"
+
+
 def detect_shelf_hands(
     frame,
     hand_model,
@@ -994,9 +1200,10 @@ def detect_shelf_hands(
     conf_threshold,
     device,
     use_half,
+    product_dets=None,
 ):
-    """Detect wrists/hands reaching into the shelf cam and attribute strictly to bound near-shelf RFID shoppers."""
-    hand_points = []  # list of (wx, wy, linked_cid, display_label, linked_uid)
+    """Detect wrists/hands interacting with the shelf (rejecting background seated bystanders) and attribute via 4-cue fusion."""
+    hand_points = []  # list of (wx, wy, linked_cid, display_label, match_score, match_margin, match_reason)
     # Only attribute shelf hands to bound in-store RFID customers (prioritizing those near the shelf)
     bound_cids = [
         c for c in (customers_from_person_cam or [])
@@ -1008,10 +1215,10 @@ def detect_shelf_hands(
     active_cids = near_cids if near_cids else bound_cids
     active_cid_set = {c["customer_id"] for c in active_cids}
 
-    fw = max(1, frame.shape[1])
+    fh, fw = max(1, frame.shape[0]), max(1, frame.shape[1])
     pred_kw = {
         "classes": [0],
-        "conf": max(0.26, float(conf_threshold) - 0.05),
+        "conf": max(0.24, float(conf_threshold) - 0.06),
         "imgsz": pose_imgsz,
         "device": device,
         "verbose": False,
@@ -1023,6 +1230,18 @@ def detect_shelf_hands(
     if res.boxes is None or len(res.boxes) == 0:
         return hand_points
 
+    # Build tight active product envelope to reject distant teammates sitting behind a transparent acrylic shelf!
+    prod_boxes = [d["box"] for d in (product_dets or []) if d.get("box")]
+    if prod_boxes:
+        env_x1 = max(0, min(b[0] for b in prod_boxes) - 90)
+        env_y1 = max(0, min(b[1] for b in prod_boxes) - 70)
+        env_x2 = min(fw, max(b[2] for b in prod_boxes) + 90)
+        env_y2 = min(fh, max(b[3] for b in prod_boxes) + 80)
+    else:
+        rx1_n, ry1_n, rx2_n, ry2_n = state.shelf_roi
+        env_x1, env_y1 = int(rx1_n * fw), int(ry1_n * fh)
+        env_x2, env_y2 = int(rx2_n * fw), int(ry2_n * fh)
+
     boxes_xyxy = res.boxes.xyxy.cpu().numpy()
     xywh = res.boxes.xywh.cpu().numpy()
     kpts_list = (
@@ -1030,61 +1249,88 @@ def detect_shelf_hands(
         if getattr(res, "keypoints", None) is not None and res.keypoints is not None
         else [None] * len(boxes_xyxy)
     )
-    mirror_mismatch = bool(state.person_mirror) != bool(state.shelf_mirror)
+    invert_horizontal = (bool(state.person_mirror) != bool(state.shelf_mirror)) ^ bool(state.cross_cam_invert)
 
     for idx, (box_arr, kp) in enumerate(zip(boxes_xyxy, kpts_list)):
         if kp is None or len(kp) < 11:
             continue
+
+        # Collect valid wrists INSIDE the active product/shelf envelope (filters out room background!)
+        valid_wrists = []
+        for k_idx, elb_idx, sh_idx in ((9, 7, 5), (10, 8, 6)):
+            wx, wy, wc = float(kp[k_idx][0]), float(kp[k_idx][1]), float(kp[k_idx][2])
+            if wc >= 0.45 and 6 <= wx <= (fw - 6) and 6 <= wy <= (fh - 6):
+                if env_x1 <= wx <= env_x2 and env_y1 <= wy <= env_y2:
+                    near_any_prod = (not prod_boxes) or any(
+                        (pb[0] - 60) <= wx <= (pb[2] + 60) and (pb[1] - 55) <= wy <= (pb[3] + 55)
+                        for pb in prod_boxes
+                    )
+                    valid_wrists.append((wx, wy, elb_idx, sh_idx, near_any_prod))
+
+        if not valid_wrists:
+            continue
+
+        # Reject distant background people sitting behind a transparent acrylic shelf whose wrists aren't near any product
+        bh = float(box_arr[3] - box_arr[1])
+        nose_vis = float(kp[0][2]) >= 0.45
+        if prod_boxes and nose_vis and bh < (0.64 * fh) and not any(vw[4] for vw in valid_wrists):
+            continue
+
+        # Trace arm entry origin (shoulder -> elbow -> wrist) so diagonal reaches still identify true shopper side
+        origin_xs = []
+        for wx, wy, elb_idx, sh_idx, _ in valid_wrists:
+            if float(kp[sh_idx][2]) >= 0.35:
+                origin_xs.append(float(kp[sh_idx][0]) / fw)
+            elif float(kp[elb_idx][2]) >= 0.35:
+                # Extrapolate slightly behind elbow away from wrist to get arm entry edge
+                ex = float(kp[elb_idx][0])
+                origin_xs.append(max(0.0, min(1.0, (ex + 0.35 * (ex - wx)) / fw)))
+            else:
+                origin_xs.append(wx / fw)
+        arm_origin_x_norm = float(sum(origin_xs) / len(origin_xs))
+
         linked_entry = None
+        match_score = 1.0
+        match_margin = 1.0
+        match_reason = "single_shopper"
+
         if len(active_cids) == 1:
             linked_entry = active_cids[0]
         else:
-            # 1) If exactly ONE near-shelf shopper is actively reaching their arm on Person Cam -> attribute to them!
-            reachers = [c for c in active_cids if c.get("reaching") or float(c.get("last_reach_age_s", 99)) <= 2.5]
-            if len(reachers) == 1:
-                linked_entry = reachers[0]
+            # Extract forearm/sleeve HSV signature (skin-masked) + optional Re-ID body scores
+            hand_sleeve_hist = extract_sleeve_color_hist(frame, kp=kp, box=box_arr, arm_only=True)
+            reid_scores = {}
+            bw = float(box_arr[2] - box_arr[0])
+            candidate_pool = (
+                {cid: c for cid, c in identity_manager.customers.items() if cid in active_cid_set}
+                if (identity_manager is not None and active_cid_set)
+                else {}
+            )
+            if candidate_pool and reid_encoder is not None and has_person_core(kp, bw, bh):
+                try:
+                    rv = reid_encoder(frame, xywh[idx:idx+1])[0]
+                    fused = extract_fused_appearance(frame, box_arr, rv, keypoints=kp)
+                    if fused is not None:
+                        for cid, c_obj in candidate_pool.items():
+                            reid_scores[cid] = c_obj.score(fused)
+                except Exception:
+                    pass
 
-            # 2) Try Re-ID appearance match if upper torso is visible in Shelf Cam
-            if linked_entry is None:
-                bw = float(box_arr[2] - box_arr[0])
-                bh = float(box_arr[3] - box_arr[1])
-                candidate_pool = (
-                    {cid: c for cid, c in identity_manager.customers.items() if cid in active_cid_set}
-                    if (identity_manager is not None and active_cid_set)
-                    else {}
-                )
-                if candidate_pool and reid_encoder is not None and has_person_core(kp, bw, bh):
-                    try:
-                        rv = reid_encoder(frame, xywh[idx:idx+1])[0]
-                        fused = extract_fused_appearance(frame, box_arr, rv, keypoints=kp)
-                        if fused is not None:
-                            scored = sorted((c.score(fused), cid) for cid, c in candidate_pool.items())
-                            if scored and scored[-1][0] >= 0.54:
-                                linked_entry = next((c for c in active_cids if c["customer_id"] == scored[-1][1]), None)
-                    except Exception:
-                        pass
-
-            # 3) Mirror-corrected horizontal alignment + proximity tie-breaker
-            if linked_entry is None and active_cids:
-                bx_norm = float(0.5 * (box_arr[0] + box_arr[2]) / fw)
-                def _align_cost(c):
-                    px = float(c.get("x_norm", 0.5))
-                    if mirror_mismatch:
-                        px = 1.0 - px
-                    return abs(px - bx_norm) - 0.15 * float(c.get("reach_score", 0.0)) - 0.10 * float(c.get("proximity_score", 0.0))
-                linked_entry = min(active_cids, key=_align_cost)
+            linked_entry, match_score, match_margin, match_reason = score_hand_to_shoppers(
+                active_cids, arm_origin_x_norm, hand_sleeve_hist, reid_scores, invert_horizontal
+            )
 
         if not linked_entry:
+            # Draw neutral unresolved marker instead of attributing to wrong shopper
+            for wx, wy, _, _, _ in valid_wrists:
+                hand_points.append((int(wx), int(wy), None, "? (2 khach)", match_score, match_margin, "ambiguous"))
             continue
+
         linked_cid = linked_entry["customer_id"]
         custom_name = linked_entry.get("display_name") or labels_map.get(linked_cid)
         disp = _ascii_label(custom_name) if custom_name else "Tay khach"
-
-        fh = max(1, frame.shape[0])
-        for k_idx in (9, 10):  # Left & right wrists
-            wx, wy, wc = float(kp[k_idx][0]), float(kp[k_idx][1]), float(kp[k_idx][2])
-            if wc >= 0.48 and 6 <= wx <= (fw - 6) and 6 <= wy <= (fh - 6):
-                hand_points.append((int(wx), int(wy), linked_cid, disp))
+        for wx, wy, _, _, _ in valid_wrists:
+            hand_points.append((int(wx), int(wy), linked_cid, disp, match_score, match_margin, match_reason))
     return hand_points
 
 
@@ -1660,6 +1906,7 @@ def camera_inference_loop():
             state.customer_labels.clear()
             state.customer_user_ids.clear()
             state.session_faces.clear()
+            state.customer_sleeve_hists.clear()
             state.person_motion_state.clear()
             state.person_reach_memory.clear()
             state.pending_entry_bindings.clear()
@@ -1784,6 +2031,7 @@ def camera_inference_loop():
             with ai_shared_lock:
                 c_pres = ai_shared["customer_present"]
                 c_list = list(ai_shared["customers_present"])
+                p_dets = list(ai_shared["product_dets"])
             interval = 0.18 if c_pres else 0.85
             now_t = time.perf_counter()
             if (now_t - last_run) < interval:
@@ -1796,7 +2044,7 @@ def camera_inference_loop():
                 hands = detect_shelf_hands(
                     job, shelf_hand_model, hand_is_onnx, pose_imgsz,
                     reid_encoder, identity_manager, c_list, labels_map,
-                    conf_thr, state.device, use_cuda,
+                    conf_thr, state.device, use_cuda, product_dets=p_dets,
                 )
                 with ai_shared_lock:
                     ai_shared["shelf_hands"] = hands
@@ -1930,7 +2178,13 @@ def camera_inference_loop():
                 ai_shared["product_dets"] = dets_out
                 if is_dual:
                     if hands:
-                        for wx, wy, linked_cid, _disp in hands:
+                        for hp in hands:
+                            wx, wy, linked_cid, _disp = hp[0], hp[1], hp[2], hp[3]
+                            m_score = hp[4] if len(hp) > 4 else 1.0
+                            m_margin = hp[5] if len(hp) > 5 else 1.0
+                            m_reason = hp[6] if len(hp) > 6 else "hand"
+                            if not linked_cid:
+                                continue
                             touched_name = None
                             held_name = None
                             best_dist = float("inf")
@@ -1948,7 +2202,7 @@ def camera_inference_loop():
                                         held_name = det_item["name"] if (det_item.get("moved") or det_item.get("grip_occluded")) else None
                             if held_name and linked_cid:
                                 frame_touched_keys.add((linked_cid, held_name))
-                            if linked_cid and (held_name or (rx1_px <= wx <= rx2_px and ry1_px <= wy <= ry2_px)):
+                            if linked_cid and (held_name or touched_name):
                                 ev_prod = held_name or touched_name or ""
                                 ev_kind = "pickup" if held_name else "reach"
                                 pm_list = ai_shared["pickup_memory"]
@@ -1961,8 +2215,51 @@ def camera_inference_loop():
                                     "display_name": labels_map.get(linked_cid),
                                     "product": ev_prod,
                                     "event_type": ev_kind,
+                                    "match_score": m_score,
+                                    "match_margin": m_margin,
+                                    "match_reason": m_reason,
                                     "ts": now_wall,
                                 })
+                    elif dets_out:
+                        # Close-up foreground hand fallback (when hand is very close to shelf cam so Pose sees no torso!)
+                        with ai_shared_lock:
+                            c_now = list(ai_shared["customers_present"])
+                        near_now = [c for c in c_now if c.get("customer_id") and c.get("enrolled_user_id") and c.get("near_shelf")]
+                        if len(near_now) >= 2:
+                            inv_h = (bool(state.person_mirror) != bool(state.shelf_mirror)) ^ bool(state.cross_cam_invert)
+                            for det_item in dets_out:
+                                if not (det_item.get("moved") or det_item.get("grip_occluded")):
+                                    continue
+                                bx1, by1, bx2, by2 = det_item["box"]
+                                # Map display coords back to raw_hd coords and inspect padded halo around moved can
+                                hx1 = max(0, int((bx1 - 65) / max(1e-6, scale_x)))
+                                hy1 = max(0, int((by1 - 45) / max(1e-6, scale_y)))
+                                hx2 = min(rw, int((bx2 + 65) / max(1e-6, scale_x)))
+                                hy2 = min(rh, int((by2 + 45) / max(1e-6, scale_y)))
+                                if (hx2 - hx1) >= 40 and (hy2 - hy1) >= 40:
+                                    halo_hist = _hsv_clothing_hist_from_patch(raw_hd[hy1:hy2, hx1:hx2])
+                                    cx_norm = float(0.5 * (bx1 + bx2) / max(1, disp_w))
+                                    win_c, win_sc, win_mg, win_rsn = score_hand_to_shoppers(
+                                        near_now, cx_norm, halo_hist, {}, inv_h
+                                    )
+                                    if win_c and win_mg >= 0.14 and win_sc >= 0.50:
+                                        w_cid = win_c["customer_id"]
+                                        ev_prod = det_item["name"]
+                                        pm_list = ai_shared["pickup_memory"]
+                                        pm_list[:] = [
+                                            pm for pm in pm_list
+                                            if not (pm["customer_id"] == w_cid and pm["product"] == ev_prod and pm["event_type"] == "pickup")
+                                        ]
+                                        pm_list.insert(0, {
+                                            "customer_id": w_cid,
+                                            "display_name": labels_map.get(w_cid),
+                                            "product": ev_prod,
+                                            "event_type": "pickup",
+                                            "match_score": win_sc,
+                                            "match_margin": win_mg,
+                                            "match_reason": f"closeup_{win_rsn}",
+                                            "ts": now_wall,
+                                        })
                     updated_holds = update_hold_state(
                         now_wall, hand_ran, frame_touched_keys,
                         ai_shared["hold_candidates"], ai_shared["active_holds"], labels_map,
@@ -2307,8 +2604,10 @@ def camera_inference_loop():
             draw_badge(frame, badge_text, xyxy[0], xyxy[1] - 6, box_color, (0, 0, 0))
 
         # Draw linked shelf wrists/hands
-        for wx, wy, _linked_cid, disp in hands:
-            cv2.circle(frame, (wx, wy), 7, (0, 215, 255), -1)
+        for hp in hands:
+            wx, wy, _linked_cid, disp = hp[0], hp[1], hp[2], hp[3]
+            dot_col = (0, 215, 255) if _linked_cid else (140, 145, 160)
+            cv2.circle(frame, (wx, wy), 7, dot_col, -1)
             touched_name = None
             held_name = None
             best_dist = float("inf")
@@ -2558,6 +2857,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "shelf_flip_v": state.shelf_flip_v,
                     "person_mirror": state.person_mirror,
                     "person_flip_v": state.person_flip_v,
+                    "cross_cam_invert": state.cross_cam_invert,
                     "customer_detected": state.customer_detected,
                     "customer_count": state.customer_count,
                     "customers_present": state.customers_present,
@@ -2677,6 +2977,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                         state.person_mirror = bool(data['person_mirror'])
                     if 'person_flip_v' in data:
                         state.person_flip_v = bool(data['person_flip_v'])
+                    if 'cross_cam_invert' in data:
+                        state.cross_cam_invert = bool(data['cross_cam_invert'])
                     if 'customer_labels' in data and isinstance(data['customer_labels'], dict):
                         for k, v in data['customer_labels'].items():
                             if v and str(v).strip():
