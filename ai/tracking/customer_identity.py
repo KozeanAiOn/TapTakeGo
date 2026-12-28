@@ -32,6 +32,27 @@ def overlap(a, b):
     return intersection / max(1, min((a[2]-a[0])*(a[3]-a[1]), (b[2]-b[0])*(b[3]-b[1])))
 
 
+def box_iou(a, b):
+    intersection = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    if intersection <= 0:
+        return 0.0
+    area_a = max(1, (a[2]-a[0])*(a[3]-a[1]))
+    area_b = max(1, (b[2]-b[0])*(b[3]-b[1]))
+    return intersection / float(area_a + area_b - intersection)
+
+
+def heavily_occluded(a, b):
+    """Block only heavy/same-axis occlusion, not side-by-side shoulder overlap."""
+    if box_iou(a, b) >= 0.58:
+        return True
+    if overlap(a, b) < 0.78:
+        return False
+    w_min = max(1.0, min(a[2]-a[0], b[2]-b[0]))
+    cx_a = 0.5 * (a[0] + a[2])
+    cx_b = 0.5 * (b[0] + b[2])
+    return abs(cx_a - cx_b) <= 0.35 * w_min
+
+
 def near(a, b):
     distance = math.hypot((a[0]+a[2]-b[0]-b[2])/2, (a[1]+a[3]-b[1]-b[3])/2)
     ratio = (a[2]-a[0])*(a[3]-a[1]) / max(1, (b[2]-b[0])*(b[3]-b[1]))
@@ -58,12 +79,28 @@ class Identity:
     enrollment: list
     latest: object = None
     gallery: list = field(default_factory=list)
+    face_views: list = field(default_factory=list)
     last_sample: float = 0.0
     last_track: object = None
     geometry_after: float = -math.inf
 
     def score(self, feature):
         return max(cosine(feature, ref) for ref in [self.recent, self.latest, *self.enrollment, *self.gallery])
+
+    def face_score(self, face_feature):
+        if face_feature is None or not self.face_views:
+            return None
+        return max(cosine(face_feature, ref) for ref in self.face_views)
+
+    def add_face(self, face_feature):
+        f = normalize(face_feature)
+        if f is None:
+            return
+        if any(cosine(f, ref) >= 0.94 for ref in self.face_views):
+            return
+        if len(self.face_views) >= 12:
+            self.face_views.pop(0)
+        self.face_views.append(f.copy())
 
     def add_view(self, feature):
         # Retain diverse views instead of deleting a seated/side view after
@@ -83,6 +120,7 @@ class Evidence:
     last: float
     box: tuple
     samples: deque = field(default_factory=lambda: deque(maxlen=12))
+    face_samples: deque = field(default_factory=lambda: deque(maxlen=8))
     frames: int = 0
 
     def mean(self):
@@ -100,7 +138,8 @@ class Assignment:
 class CustomerIdentityManager:
     def __init__(self, stable_seconds=0.6, min_frames=5, max_gap=1.0,
                  return_threshold=0.83, new_threshold=0.65, margin=0.06,
-                 continuity_threshold=0.72, memory_seconds=0, event_sink=None):
+                 continuity_threshold=0.72, memory_seconds=0, event_sink=None,
+                 uncertain_enroll_seconds=0.0):
         if not (0 <= new_threshold < return_threshold <= 1):
             raise ValueError('Require 0 <= new_threshold < return_threshold <= 1')
         if stable_seconds < 0 or min_frames < 1 or max_gap <= 0 or margin <= 0 or memory_seconds < 0:
@@ -108,6 +147,7 @@ class CustomerIdentityManager:
         self.stable_seconds, self.min_frames, self.max_gap = stable_seconds, min_frames, max_gap
         self.return_threshold, self.new_threshold, self.margin = return_threshold, new_threshold, margin
         self.continuity_threshold, self.memory_seconds = continuity_threshold, memory_seconds
+        self.uncertain_enroll_seconds = max(0.0, float(uncertain_enroll_seconds))
         self.customers, self.bindings, self.pending = {}, {}, {}
         self.pose_evidence = {}
         self.run_id = uuid.uuid4().hex[:12]
@@ -149,11 +189,12 @@ class CustomerIdentityManager:
         counts = Counter(p.track for p in people)
         current = {p.track: p for p in people}
         features = {t: normalize(p.feature) for t, p in current.items()}
+        face_features = {t: normalize(p.face_feature) for t, p in current.items()}
         blocked = {t for t, p in current.items() if counts[t] != 1 or not valid_box(p.box)}
         good_boxes = [p for p in people if valid_box(p.box)]
         for i, a in enumerate(good_boxes):
             for b in good_boxes[i+1:]:
-                if overlap(a.box, b.box) >= 0.45:
+                if heavily_occluded(a.box, b.box):
                     blocked.update((a.track, b.track))
         for track in list(self.bindings):
             if track not in current:
@@ -166,11 +207,12 @@ class CustomerIdentityManager:
         # Evaluate all existing bindings against the same pre-update gallery.
         for track, p in current.items():
             f = features[track]
+            ff = face_features[track]
             cid = self.bindings.get(track)
             if track in blocked or not p.quality or p.confidence < 0.40 or f is None:
                 reason = 'occluded_or_invalid' if track in blocked else 'weak_image'
                 evidence = self.pending.get(track)
-                if track in blocked or evidence is None or now-evidence.last > self.max_gap:
+                if evidence is None or now-evidence.last > self.max_gap:
                     self.pending.pop(track, None)
                 self.pose_evidence.pop(track, None)
                 if cid and track in blocked:
@@ -190,7 +232,7 @@ class CustomerIdentityManager:
                              if key != cid and self.remember(other)), default=-1)
                 continuous = now-c.last_seen <= self.max_gap and near(p.box, c.box)
                 if continuous and own >= self.continuity_threshold and rival < own + self.margin:
-                    continuing.append((track, cid, f, True))
+                    continuing.append((track, cid, f, ff, True))
                     self.pose_evidence.pop(track, None)
                     result[track] = Assignment('ACTIVE', cid, 'continuous', own)
                     continue
@@ -206,7 +248,7 @@ class CustomerIdentityManager:
                     pose.frames += 1
                     pose.last = now
                     learn = pose.frames >= 4 and now-pose.since >= 0.3
-                    continuing.append((track, cid, f, learn))
+                    continuing.append((track, cid, f, ff, learn))
                     result[track] = Assignment('ACTIVE', cid, 'motion_continuity', own)
                     continue
                 # Do not learn a brief pose outlier, nor expose an ID for actions.
@@ -221,10 +263,12 @@ class CustomerIdentityManager:
                 evidence = self.pending[track] = Evidence(now, now, p.box)
             evidence.last, evidence.box = now, p.box
             evidence.samples.append(f)
+            if ff is not None:
+                evidence.face_samples.append(ff)
             evidence.frames += 1
             result[track] = Assignment('PENDING', reason='collecting_views')
 
-        for track, cid, f, learn in continuing:
+        for track, cid, f, ff, learn in continuing:
             c = self.customers[cid]
             c.last_seen, c.box = now, current[track].box
             c.last_track = track
@@ -234,6 +278,8 @@ class CustomerIdentityManager:
                 else:
                     c.recent = f.copy()
                 c.latest = f.copy()
+                if ff is not None:
+                    c.add_face(ff)
             if learn and now-c.last_sample >= 0.3:
                 c.add_view(f)
                 c.last_sample = now
@@ -244,23 +290,47 @@ class CustomerIdentityManager:
         ids = sorted(cid for cid, c in self.customers.items() if self.remember(c))
         # Match individual views before combining their scores. Averaging
         # unrelated front/side embeddings can match neither learned view.
-        scores = {t: {cid: float(np.median([self.customers[cid].score(f)
-                                          for f in list(self.pending[t].samples)[-5:]]))
-                      for cid in ids} for t in tracks}
+        scores = {}
+        face_ruled_out = {}
+        for t in tracks:
+            scores[t] = {}
+            face_ruled_out[t] = set()
+            ev_samples = list(self.pending[t].samples)[-5:]
+            ev_faces = list(self.pending[t].face_samples)
+            for cid in ids:
+                c = self.customers[cid]
+                body_score = float(np.median([c.score(f) for f in ev_samples]))
+                if ev_faces and c.face_views:
+                    f_sim = max(c.face_score(ff) for ff in ev_faces)
+                    if f_sim < 0.28:
+                        # Clear SFace face mismatch rules out matching same-color clothing
+                        scores[t][cid] = min(body_score, max(0.0, self.new_threshold - 0.05))
+                        face_ruled_out[t].add(cid)
+                    elif f_sim >= 0.42:
+                        scores[t][cid] = max(body_score, min(0.99, self.return_threshold + 0.05))
+                    else:
+                        scores[t][cid] = body_score
+                else:
+                    scores[t][cid] = body_score
+
         proposals, new_tracks = [], []
-        visible = {d.customer_id for d in result.values() if d.status == 'ACTIVE'}
+        visible = {d.customer_id for d in result.values() if d.status == 'ACTIVE'} | {
+            cid for cid, c in self.customers.items() if c.track is not None
+        }
         for track in tracks:
             evidence = self.pending[track]
             if evidence.frames < self.min_frames or now-evidence.since < self.stable_seconds:
                 continue
             ranked = sorted(((s, cid) for cid, s in scores[track].items()), reverse=True)
-            inactive = [s for s, cid in ranked if cid not in visible]
+            inactive_pairs = [(s, cid) for s, cid in ranked if cid not in visible]
+            inactive = [s for s, _ in inactive_pairs]
             # A brief tracker interruption is different from a long return.
             spatial = [cid for cid in ids if self.customers[cid].track is None
                        and self.customers[cid].last_track not in current
                        and now-self.customers[cid].last_seen <= 0.7
                        and near(current[track].box, self.customers[cid].box)
                        and scores[track][cid] >= 0.55
+                       and cid not in face_ruled_out[track]
                        and self.unique_geometry(track, self.customers[cid], current)]
             if len(spatial) == 1:
                 cid = spatial[0]
@@ -272,7 +342,10 @@ class CustomerIdentityManager:
                     proposals.append((track, cid, scores[track][cid]))
                     continue
             if not inactive or max(inactive) < self.new_threshold:
-                if inactive and now-evidence.since < max(1.5, self.stable_seconds):
+                all_inactive_face_ruled_out = bool(inactive_pairs) and all(
+                    cid in face_ruled_out[track] for _, cid in inactive_pairs
+                )
+                if inactive and not all_inactive_face_ruled_out and now-evidence.since < max(1.5, self.stable_seconds):
                     result[track] = Assignment('PENDING', reason='checking_new_customer')
                     continue
                 new_tracks.append(track)
@@ -288,6 +361,14 @@ class CustomerIdentityManager:
             if (self.customers[cid].track is None and (score >= self.return_threshold or extended)
                     and score-row_runner >= self.margin and score-col_runner >= self.margin):
                 proposals.append((track, cid, score))
+            elif (
+                self.uncertain_enroll_seconds > 0
+                and now - evidence.since >= self.uncertain_enroll_seconds
+                and evidence.frames >= max(6, self.min_frames + 2)
+                and max(inactive) < self.return_threshold
+            ):
+                # Prevent live multi-person scenes with similar clothing from staying stuck in PENDING forever
+                new_tracks.append(track)
             else:
                 result[track] = Assignment('UNCERTAIN', reason='appearance_ambiguous', score=score)
 
@@ -303,6 +384,8 @@ class CustomerIdentityManager:
             c.latest = features[track].copy()
             for f in self.pending[track].samples:
                 c.add_view(f)
+            for ff in self.pending[track].face_samples:
+                c.add_face(ff)
             self.bindings[track] = cid
             del self.pending[track]
             result[track] = Assignment('ACTIVE', cid, 'returned', score)
@@ -310,9 +393,12 @@ class CustomerIdentityManager:
         for track in new_tracks:
             p, evidence = current[track], self.pending[track]
             cid = f'C{len(self.customers)+1:03d}'
-            self.customers[cid] = Identity(cid, track, now, p.box, evidence.mean(),
-                                           list(evidence.samples)[::3], latest=features[track].copy(),
-                                           last_sample=now, last_track=track)
+            ident = Identity(cid, track, now, p.box, evidence.mean(),
+                             list(evidence.samples)[::3], latest=features[track].copy(),
+                             last_sample=now, last_track=track)
+            for ff in evidence.face_samples:
+                ident.add_face(ff)
+            self.customers[cid] = ident
             self.bindings[track] = cid
             del self.pending[track]
             result[track] = Assignment('ACTIVE', cid, 'new_customer')

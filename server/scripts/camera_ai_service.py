@@ -361,7 +361,7 @@ def extract_fused_appearance(frame, box, reid_vec, keypoints=None):
         hsv_vec = reid_normalize(np.concatenate([h_hs, 0.5 * h_v]).astype(np.float32))
         if hsv_vec is None:
             hsv_vec = np.zeros(152, dtype=np.float32)
-    return reid_normalize(np.concatenate([0.50 * base_vec, 0.86 * hsv_vec]))
+    return reid_normalize(np.concatenate([0.62 * base_vec, 0.78 * hsv_vec]))
 
 
 class LatestSlot:
@@ -552,7 +552,10 @@ def run_person_recognition(
             ))
 
     if need_async_jobs and reid_slot is not None:
-        reid_slot.put((frame.copy(), need_async_jobs))
+        all_boxes_snap = [
+            (obs.track, obs.box) for obs in people_obs if obs.quality
+        ]
+        reid_slot.put((frame.copy(), need_async_jobs, all_boxes_snap))
 
     decisions = identity_manager.update(people_obs, now_ts)
 
@@ -1181,6 +1184,7 @@ def camera_inference_loop():
             margin=0.05,
             continuity_threshold=0.52,
             memory_seconds=0,
+            uncertain_enroll_seconds=2.0,
         )
 
     reid_encoder = None
@@ -1294,7 +1298,7 @@ def camera_inference_loop():
             job, last_seq = reid_slot.take(last_seq, timeout=0.1)
             if job is None or reid_encoder is None:
                 continue
-            frame_copy, items = job
+            frame_copy, items, all_boxes_snap = job
             if not items:
                 continue
             try:
@@ -1303,9 +1307,11 @@ def camera_inference_loop():
                 sub_feats = reid_encoder(frame_copy, sub_xywh)
                 obs_for_face = []
                 extracted_feats = {}
+                target_tids = set()
                 for (tid_i, box_arr, _xywh, kp), feat in zip(items, sub_feats):
                     fused = extract_fused_appearance(frame_copy, box_arr, feat, keypoints=kp)
                     extracted_feats[tid_i] = fused
+                    target_tids.add(tid_i)
                     obs_for_face.append(ReIDPerson(
                         track=tid_i,
                         box=tuple(float(v) for v in box_arr),
@@ -1313,6 +1319,16 @@ def camera_inference_loop():
                         confidence=0.9,
                         quality=True,
                     ))
+                # Include all other currently visible people as context boxes so side-by-side face_owner stays exact
+                for other_tid, other_box in all_boxes_snap:
+                    if other_tid not in target_tids:
+                        obs_for_face.append(ReIDPerson(
+                            track=other_tid,
+                            box=other_box,
+                            feature=None,
+                            confidence=0.9,
+                            quality=True,
+                        ))
                 if face_encoder is not None and obs_for_face:
                     try:
                         face_encoder.assign(frame_copy, obs_for_face)
@@ -1320,7 +1336,8 @@ def camera_inference_loop():
                         pass
                 with reid_cache_lock:
                     for obs in obs_for_face:
-                        track_feat_cache[obs.track] = (now_ts, extracted_feats.get(obs.track))
+                        if obs.track in extracted_feats:
+                            track_feat_cache[obs.track] = (now_ts, extracted_feats.get(obs.track))
                         if obs.face_feature is not None:
                             track_face_cache[obs.track] = (now_ts, obs.face_feature)
                     # Prune very old tracks (>30s)

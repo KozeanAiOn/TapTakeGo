@@ -5,19 +5,31 @@ from customer_identity import normalize, valid_box
 
 
 def face_owner(face, people):
-    """Accept a face contained in exactly one person's upper/close-up box."""
+    """Assign a face to its person box, disambiguating slightly overlapping side-by-side boxes."""
     x, y, w, h = map(float, face[:4])
-    cx, cy = x+w/2, y+h/2
+    cx, cy = x + w / 2.0, y + h / 2.0
     owners = []
     for p in people:
         if not valid_box(p.box):
             continue
         a, b, c, d = p.box
-        intersection = max(0, min(x+w,c)-max(x,a))*max(0,min(y+h,d)-max(y,b))
+        intersection = max(0, min(x + w, c) - max(x, a)) * max(0, min(y + h, d) - max(y, b))
         # Allow close-up head/face boxes (where shoulders are clipped at bottom edge) up to 0.80 of box height
-        if a <= cx <= c and b <= cy <= b+0.80*(d-b) and intersection/max(1,w*h) >= 0.70:
-            owners.append(p.track)
-    return owners[0] if len(owners) == 1 else None
+        if a <= cx <= c and b <= cy <= b + 0.80 * (d - b) and intersection / max(1, w * h) >= 0.70:
+            bw = max(1.0, c - a)
+            bh = max(1.0, d - b)
+            hx = 0.5 * (a + c)
+            hy = b + 0.28 * bh
+            norm_dist = (((cx - hx) / bw) ** 2 + ((cy - hy) / bh) ** 2) ** 0.5
+            owners.append((norm_dist, p.track))
+    if not owners:
+        return None
+    if len(owners) == 1:
+        return owners[0][1]
+    owners.sort(key=lambda item: item[0])
+    if owners[0][0] <= 0.78 * owners[1][0]:
+        return owners[0][1]
+    return None
 
 
 class FaceFeatures:
