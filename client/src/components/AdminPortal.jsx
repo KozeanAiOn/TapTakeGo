@@ -2432,35 +2432,11 @@ export default function AdminPortal() {
 
                           {/* Card Footer Actions */}
                           <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-1.5 flex-wrap">
-                            <div className="flex items-center gap-1">
-                              <button
-                                onClick={() => handleRestockShelf(slot.slot_id, 1, 'add')}
-                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold transition border border-emerald-200"
-                                title="Thêm nhanh 1 món (+1)"
-                              >
-                                +1
-                              </button>
-                              <button
-                                onClick={() => handleRestockShelf(slot.slot_id, 2, 'add')}
-                                className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold transition border border-emerald-200"
-                                title="Thêm nhanh 2 món (+2)"
-                              >
-                                +2
-                              </button>
-                              <button
-                                onClick={() => openRestockModal(slot)}
-                                className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition"
-                                title="Bổ sung số lượng tùy ý"
-                              >
-                                Bổ sung...
-                              </button>
-                            </div>
-
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <button
                                 type="button"
                                 onClick={() => quickScaleAction(slot.slot_id, 'tare')}
-                                className="px-2 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold transition border border-emerald-200 flex items-center gap-1"
+                                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 rounded-lg text-xs font-bold transition border border-emerald-200 flex items-center gap-1"
                                 title="Trừ bì nhanh về 0g từ xa qua Wi-Fi khi cân bị trôi"
                               >
                                 <RotateCcw className="w-3 h-3" /> 0g
@@ -2468,7 +2444,7 @@ export default function AdminPortal() {
                               <button
                                 type="button"
                                 onClick={() => openScaleCalibModal(slot.slot_id, slot)}
-                                className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold transition border border-amber-200 flex items-center gap-1"
+                                className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold transition border border-amber-200 flex items-center gap-1"
                                 title="Hiệu chỉnh cân, khử trôi, reset HX711 hoặc khởi động lại ESP32 từ xa"
                               >
                                 <Sliders className="w-3.5 h-3.5" /> Hiệu chỉnh
@@ -2476,20 +2452,20 @@ export default function AdminPortal() {
                               <button
                                 type="button"
                                 onClick={() => openSlotConfigModal(slotNum, slot)}
-                                className="p-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold transition border border-blue-200 flex items-center gap-1"
+                                className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-bold transition border border-blue-200 flex items-center gap-1"
                                 title="Cấu hình lại chiếc cân này (sản phẩm, khối lượng chuẩn, mã Node)"
                               >
                                 <Edit3 className="w-3.5 h-3.5" /> Sửa
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleClearSlot(selectedShelfId, slotNum, slot.slot_id)}
-                                className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
-                                title="Giải phóng / Gỡ cân khỏi ô này"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
                             </div>
+                            <button
+                              type="button"
+                              onClick={() => handleClearSlot(selectedShelfId, slotNum, slot.slot_id)}
+                              className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
+                              title="Giải phóng / Gỡ cân khỏi ô này"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
                       );
