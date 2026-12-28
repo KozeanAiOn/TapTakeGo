@@ -70,6 +70,9 @@ export default function AdminPortal() {
   const [customerDetailTab, setCustomerDetailTab] = useState('all'); // 'all' | 'visits' | 'payments' | 'complaints'
   const [settings, setSettings] = useState(null);
   const [activeShopperCount, setActiveShopperCount] = useState(0);
+  const [activeCarts, setActiveCarts] = useState([]);
+  const [webhookLogs, setWebhookLogs] = useState([]);
+  const [enrollingFaceUserId, setEnrollingFaceUserId] = useState(null);
   const [loading, setLoading] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -485,7 +488,8 @@ export default function AdminPortal() {
       fetchCustomers(),
       fetchGateState(),
       fetchAiStatus(),
-      fetchSystemHealth()
+      fetchSystemHealth(),
+      fetchWebhookLogs()
     ]);
     setLoading(false);
   };
@@ -1455,10 +1459,104 @@ export default function AdminPortal() {
 
   const fetchActiveShoppers = async () => {
     try {
-      const res = await apiFetch('/auth/current-shopper');
-      setActiveShopperCount(res.data.shopper ? 1 : 0);
+      const [shopperRes, cartsRes] = await Promise.all([
+        apiFetch('/auth/current-shopper').catch(() => null),
+        apiFetch('/cart/active-carts').catch(() => null)
+      ]);
+      const cartsList = Array.isArray(cartsRes?.data) ? cartsRes.data : [];
+      setActiveCarts(cartsList);
+      setActiveShopperCount(cartsList.length > 0 ? cartsList.length : (shopperRes?.data?.shopper ? 1 : 0));
     } catch {
       setActiveShopperCount(0);
+    }
+  };
+
+  const fetchWebhookLogs = async () => {
+    try {
+      const res = await apiFetch('/webhook/logs');
+      if (Array.isArray(res?.data)) setWebhookLogs(res.data);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEnrollCustomerFace = async (user) => {
+    if (!user?._id) return;
+    setEnrollingFaceUserId(user._id);
+    try {
+      showNotice(`Đang chụp khuôn mặt cho "${user.name}" từ Camera Khách Hàng... Hãy nhìn thẳng vào camera!`);
+      const res = await apiFetch('/ai/enroll-face', {
+        method: 'POST',
+        body: JSON.stringify({ user_id: user._id, samples: 4 })
+      });
+      showNotice(res.message || `✓ Đã lưu Face ID cho ${user.name}!`);
+      await Promise.all([fetchCustomers(), fetchAiStatus()]);
+    } catch (err) {
+      alert(err.message || 'Không chụp được khuôn mặt. Hãy kiểm tra Camera AI đang bật và khách đứng trước Camera Khách Hàng!');
+    } finally {
+      setEnrollingFaceUserId(null);
+    }
+  };
+
+  const handleDeleteCustomerFace = async (user) => {
+    if (!user?._id) return;
+    if (!window.confirm(`Xóa dữ liệu khuôn mặt Face ID của "${user.name}"?`)) return;
+    try {
+      const res = await apiFetch(`/ai/enroll-face/${encodeURIComponent(user._id)}`, { method: 'DELETE' });
+      showNotice(res.message || `Đã xóa Face ID của ${user.name}`);
+      await Promise.all([fetchCustomers(), fetchAiStatus()]);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleDeleteActiveBill = async (cart, releaseCustomer = false) => {
+    if (!cart?._id) return;
+    const label = cart.customer_name || 'khách hàng';
+    const promptMsg = releaseCustomer
+      ? `Xóa hóa đơn lỗi #${cart.order_code} của "${label}" (${formatVND(cart.total_amount)}) và cho khách ra khỏi cửa hàng (không bắt thanh toán)?`
+      : `Xóa hóa đơn lỗi #${cart.order_code} của "${label}" (${formatVND(cart.total_amount)}) để khách không phải thanh toán nhầm?`;
+    if (!window.confirm(promptMsg)) return;
+    try {
+      const res = await apiFetch(
+        `/cart/${encodeURIComponent(cart._id)}${releaseCustomer ? '?release_customer=true' : ''}`,
+        { method: 'DELETE' }
+      );
+      showNotice(res.message || `Đã xóa hóa đơn lỗi #${cart.order_code}`);
+      await Promise.all([fetchActiveShoppers(), fetchCustomers(), fetchOrders()]);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleRemoveBillItem = async (cartId, productId, itemName) => {
+    if (!cartId || !productId) return;
+    if (!window.confirm(`Xóa món "${itemName}" khỏi hóa đơn đang mở?`)) return;
+    try {
+      const res = await apiFetch(
+        `/cart/${encodeURIComponent(cartId)}/items/${encodeURIComponent(productId)}`,
+        { method: 'DELETE' }
+      );
+      showNotice(res.message || `Đã bỏ "${itemName}" khỏi hóa đơn`);
+      await Promise.all([fetchActiveShoppers(), fetchCustomers()]);
+    } catch (err) {
+      alert(err.message);
+    }
+  };
+
+  const handleConfirmActiveBillPaid = async (cart) => {
+    if (!cart?._id) return;
+    if (!window.confirm(`Xác nhận đã nhận đủ ${formatVND(cart.total_amount)} cho đơn #${cart.order_code} (${cart.customer_name}) và mở cổng ra ngay?`)) {
+      return;
+    }
+    try {
+      const res = await apiFetch(`/cart/${encodeURIComponent(cart._id)}/confirm-paid`, {
+        method: 'POST'
+      });
+      showNotice(res.message || `Đã xác nhận thanh toán đơn #${cart.order_code} và mở cổng ra!`);
+      await Promise.all([fetchActiveShoppers(), fetchCustomers(), fetchOrders(), fetchGateState()]);
+    } catch (err) {
+      alert(err.message);
     }
   };
 
@@ -2663,9 +2761,16 @@ export default function AdminPortal() {
       {activeTab === 'orders' && (
         <AdminOrdersTab
           orders={orders}
-          fetchOrders={fetchOrders}
+          activeCarts={activeCarts}
+          fetchOrders={() => {
+            fetchOrders();
+            fetchActiveShoppers();
+          }}
           handleClearOrders={handleClearOrders}
           handleRefundOrder={handleRefundOrder}
+          handleDeleteActiveBill={handleDeleteActiveBill}
+          handleRemoveBillItem={handleRemoveBillItem}
+          handleConfirmActiveBillPaid={handleConfirmActiveBillPaid}
         />
       )}
 
@@ -2675,6 +2780,8 @@ export default function AdminPortal() {
           settingsForm={settingsForm}
           setSettingsForm={setSettingsForm}
           handleSaveSettings={handleSaveSettings}
+          webhookLogs={webhookLogs}
+          fetchWebhookLogs={fetchWebhookLogs}
         />
       )}
 
@@ -2684,11 +2791,20 @@ export default function AdminPortal() {
           customers={customers}
           allAccounts={allAccounts}
           aiState={aiState}
+          enrollingFaceUserId={enrollingFaceUserId}
           setShowAddAccountModal={setShowAddAccountModal}
-          fetchCustomers={fetchCustomers}
+          fetchCustomers={() => {
+            fetchCustomers();
+            fetchActiveShoppers();
+          }}
           openCustomerDetail={openCustomerDetail}
           handleResetUserPassword={handleResetUserPassword}
           handleDeleteUser={handleDeleteUser}
+          handleEnrollCustomerFace={handleEnrollCustomerFace}
+          handleDeleteCustomerFace={handleDeleteCustomerFace}
+          handleDeleteActiveBill={handleDeleteActiveBill}
+          handleRemoveBillItem={handleRemoveBillItem}
+          handleConfirmActiveBillPaid={handleConfirmActiveBillPaid}
         />
       )}
 
@@ -2739,6 +2855,9 @@ export default function AdminPortal() {
           setAiCustomerNameInput={setAiCustomerNameInput}
           saveAiCustomerLabel={saveAiCustomerLabel}
           customers={customers}
+          enrollingFaceUserId={enrollingFaceUserId}
+          handleEnrollCustomerFace={handleEnrollCustomerFace}
+          handleDeleteCustomerFace={handleDeleteCustomerFace}
         />
       )}
 

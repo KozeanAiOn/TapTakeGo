@@ -1,10 +1,13 @@
 import React from 'react';
-import { Settings as SettingsIcon, Save, ShieldCheck } from 'lucide-react';
+import { Settings as SettingsIcon, Save, ShieldCheck, RefreshCw, Activity } from 'lucide-react';
+import { formatVND } from '../../services/api';
 
 export default function AdminSettingsTab({
   settingsForm,
   setSettingsForm,
-  handleSaveSettings
+  handleSaveSettings,
+  webhookLogs = [],
+  fetchWebhookLogs
 }) {
   return (
     <div className="max-w-2xl bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
@@ -144,6 +147,62 @@ export default function AdminSettingsTab({
           <Save className="w-4 h-4" /> Lưu Cấu Hình Ngân Hàng
         </button>
       </form>
+
+      {/* SePay Webhook Live Delivery Log */}
+      <div className="mt-6 pt-5 border-t border-slate-200 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+            <Activity className="w-4 h-4 text-emerald-600" />
+            Nhật ký Webhook SePay gửi về Server ({webhookLogs.length})
+          </h4>
+          {fetchWebhookLogs && (
+            <button
+              type="button"
+              onClick={fetchWebhookLogs}
+              className="text-xs font-bold text-blue-600 hover:underline inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Kiểm tra
+            </button>
+          )}
+        </div>
+
+        {webhookLogs.length === 0 ? (
+          <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+            <strong>Chưa thấy tín hiệu Webhook nào từ SePay gọi về server này.</strong>
+            <div className="mt-1 text-[11px] text-amber-800">
+              Hãy vào <strong>my.sepay.vn → Webhooks</strong> và đặt URL nhận là{' '}
+              <code className="px-1.5 py-0.5 rounded bg-white border border-amber-300 font-bold text-blue-700 break-all">
+                https://taptakego.tail9f43b5.ts.net/api/webhook/payment
+              </code>{' '}
+              (chọn sự kiện <strong>Có tiền vào</strong>, kiểu chứng thực <strong>API Key</strong> khớp với ô Token bên trên nếu có đặt).
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+            {webhookLogs.map((log, idx) => (
+              <div
+                key={idx}
+                className={`p-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                  log.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="font-mono font-bold">
+                    {log.code ? `#${log.code}` : `HTTP ${log.httpStatus}`}
+                  </span>
+                  {log.amount > 0 && <span className="ml-2 font-bold">{formatVND(log.amount)}</span>}
+                  <span className="ml-2 text-[11px]">{log.reason}</span>
+                </div>
+                <span className="text-[10px] font-mono opacity-75">
+                  {new Date(log.time).toLocaleTimeString('vi-VN')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

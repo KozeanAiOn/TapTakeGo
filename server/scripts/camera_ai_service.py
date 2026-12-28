@@ -57,6 +57,7 @@ YOLO_SHELF_DIR = Path(r"C:\yolo_shelf\Shelf_AI_v5 - Copy")
 
 REID_MODEL_PATH = LOCAL_MODELS_DIR / "yolo26n-reid.onnx"
 FACE_MODELS_DIR = LOCAL_MODELS_DIR / "face_models"
+ENROLLED_FACES_PATH = LOCAL_MODELS_DIR / "enrolled_faces.json"
 CUSTOMER_TRACKER_CFG = TRACKING_DIR / "customer_tracker.yaml"
 
 if (LOCAL_MODELS_DIR / "products_best.pt").is_file():
@@ -116,6 +117,12 @@ class AIState:
         self.customer_count = 0
         self.customers_present = []
         self.customer_labels = {}
+        self.customer_user_ids = {}
+        self.enrolled_faces = {}
+        self.face_encoder_ref = None
+        self.face_infer_lock = threading.Lock()
+        self.person_raw_lock = threading.Lock()
+        self.last_person_raw_frame = None
         self.pending_entry_bindings = []
         self.recent_interactions = []
         self.recent_pickup_events = []
@@ -129,6 +136,149 @@ class AIState:
         self.available_cameras = []
 
 state = AIState()
+
+
+def load_enrolled_faces():
+    """Load persistent customer Face ID (SFace 128-D) embeddings from disk."""
+    if not ENROLLED_FACES_PATH.is_file():
+        return
+    try:
+        raw = json.loads(ENROLLED_FACES_PATH.read_text(encoding="utf-8"))
+        loaded = {}
+        for uid, entry in (raw or {}).items():
+            name = str(entry.get("name") or "").strip()
+            embs = []
+            for vec in entry.get("embeddings") or []:
+                nv = reid_normalize(vec) if REID_AVAILABLE else None
+                if nv is not None and nv.size >= 64:
+                    embs.append(nv)
+            if name and embs:
+                loaded[str(uid)] = {"user_id": str(uid), "name": name, "embeddings": embs[:12]}
+        with state.lock:
+            state.enrolled_faces = loaded
+        print(f"[AI Vision] Loaded {len(loaded)} persistent Face ID profiles from {ENROLLED_FACES_PATH.name}", flush=True)
+    except Exception as e:
+        print(f"[AI Vision] Enrolled faces load notice: {e}", flush=True)
+
+
+def save_enrolled_faces():
+    """Persist customer Face ID embeddings cleanly to disk."""
+    try:
+        with state.lock:
+            serializable = {
+                uid: {
+                    "user_id": uid,
+                    "name": entry["name"],
+                    "embeddings": [[round(float(x), 5) for x in v.tolist()] for v in entry["embeddings"][:12]],
+                }
+                for uid, entry in state.enrolled_faces.items()
+                if entry.get("name") and entry.get("embeddings")
+            }
+        ENROLLED_FACES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        ENROLLED_FACES_PATH.write_text(json.dumps(serializable, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        print(f"[AI Vision] Enrolled faces save notice: {e}", flush=True)
+
+
+def match_enrolled_face(face_vec, enrolled_snapshot):
+    """Match a live SFace 128-D vector against persistent enrolled customer faces."""
+    if face_vec is None or not enrolled_snapshot or not REID_AVAILABLE:
+        return None
+    scored = []
+    for uid, entry in enrolled_snapshot.items():
+        embs = entry.get("embeddings") or []
+        if not embs:
+            continue
+        best_sim = max(reid_cosine(face_vec, ref) for ref in embs)
+        scored.append((best_sim, uid, entry["name"]))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_sim, best_uid, best_name = scored[0]
+    second_sim = scored[1][0] if len(scored) > 1 else -1.0
+    if best_sim >= 0.40 and (best_sim - second_sim) >= 0.06:
+        return best_uid, best_name, best_sim
+    return None
+
+
+def enroll_face_from_live_camera(user_id, name, samples=4):
+    """Capture 1..samples crisp SFace 128-D face embeddings from the active Person Camera for a customer."""
+    enc = state.face_encoder_ref
+    if enc is None:
+        return False, "Bộ nhận diện khuôn mặt (YuNet + SFace) chưa sẵn sàng.", []
+
+    collected = []
+    seen_multi_face = False
+    for attempt in range(max(4, int(samples) + 3)):
+        with state.person_raw_lock:
+            frame = state.last_person_raw_frame.copy() if state.last_person_raw_frame is not None else None
+        if frame is None:
+            time.sleep(0.12)
+            continue
+        try:
+            height, width = frame.shape[:2]
+            scale = min(1.0, 480.0 / max(height, width))
+            small = cv2.resize(frame, (round(width * scale), round(height * scale)))
+            with state.face_infer_lock:
+                enc.detector.setInputSize((small.shape[1], small.shape[0]))
+                _, faces = enc.detector.detect(small)
+            if faces is not None and len(faces) > 0:
+                valid_faces = []
+                for det in faces:
+                    f = det.copy()
+                    f[:14] /= scale
+                    if min(f[2:4]) >= 40 and np.linalg.norm(f[4:6] - f[6:8]) >= 14:
+                        valid_faces.append(f)
+                if len(valid_faces) > 1:
+                    valid_faces.sort(key=lambda x: float(x[2] * x[3]), reverse=True)
+                    # Require the foreground person enrolling to be clearly dominant, otherwise avoid mixing faces
+                    if float(valid_faces[0][2] * valid_faces[0][3]) < 1.8 * float(valid_faces[1][2] * valid_faces[1][3]):
+                        seen_multi_face = True
+                        time.sleep(0.14)
+                        continue
+                if valid_faces:
+                    target_face = valid_faces[0]
+                    with state.face_infer_lock:
+                        aligned = enc.recognizer.alignCrop(frame, target_face)
+                        raw_feat = enc.recognizer.feature(aligned).copy()
+                    norm_feat = reid_normalize(raw_feat)
+                    if norm_feat is not None:
+                        if not collected or all(reid_cosine(norm_feat, c) < 0.985 for c in collected):
+                            collected.append(norm_feat)
+                        if len(collected) >= int(samples):
+                            break
+        except Exception as e:
+            print(f"[AI Vision] Enroll face frame notice: {e}", flush=True)
+        time.sleep(0.14)
+
+    if not collected:
+        if seen_multi_face:
+            return False, "Có nhiều hơn 1 khuôn mặt sát nhau trước camera. Hãy để đúng 1 khách đứng trước Camera Khách Hàng khi đăng ký!", []
+        return False, "Không thấy khuôn mặt rõ trước Camera Khách Hàng. Hãy bật Camera AI và đứng nhìn thẳng vào Camera Khách Hàng!", []
+
+    with state.lock:
+        existing = state.enrolled_faces.get(str(user_id), {"user_id": str(user_id), "name": name, "embeddings": []})
+        merged = list(existing.get("embeddings") or [])
+        for vec in collected:
+            if all(reid_cosine(vec, old) < 0.96 for old in merged):
+                merged.append(vec.copy())
+        if len(merged) > 12:
+            merged = merged[-12:]
+        state.enrolled_faces[str(user_id)] = {
+            "user_id": str(user_id),
+            "name": str(name),
+            "embeddings": merged,
+        }
+        # Clear any stale pending entry with same name so real Face ID owns it cleanly
+        norm_new = _ascii_label(name).lower().strip()
+        state.pending_entry_bindings = [
+            pb for pb in state.pending_entry_bindings
+            if _ascii_label(pb.get("name", "")).lower().strip() != norm_new
+        ]
+        out_embs = [[round(float(x), 5) for x in v.tolist()] for v in merged]
+
+    save_enrolled_faces()
+    return True, f"Đã lưu Face ID thành công cho {name} ({len(out_embs)} góc mặt)!", out_embs
 
 
 def detect_windows_cameras():
@@ -590,6 +740,13 @@ def run_person_recognition(
                         d.score = best_f
 
     valid_people = 0
+    with state.lock:
+        enrolled_snapshot = {
+            uid: {"user_id": uid, "name": entry["name"], "embeddings": list(entry.get("embeddings") or [])}
+            for uid, entry in state.enrolled_faces.items()
+        }
+        cid_uid_map = dict(state.customer_user_ids)
+
     for obs in people_obs:
         d = decisions.get(obs.track)
         xyxy = np.array(obs.box, dtype=int)
@@ -600,6 +757,19 @@ def run_person_recognition(
                 fvs = face_gallery.setdefault(d.customer_id, [])
                 if len(fvs) < 12 and all(reid_cosine(obs.face_feature, v) < 0.94 for v in fvs):
                     fvs.append(obs.face_feature.copy())
+                # Persistent Face ID recognition: automatically identify enrolled customers by REAL NAME!
+                if enrolled_snapshot:
+                    fmatch = match_enrolled_face(obs.face_feature, enrolled_snapshot)
+                    if fmatch is not None:
+                        m_uid, m_name, _m_score = fmatch
+                        with state.lock:
+                            for other_cid in [k for k, v in state.customer_user_ids.items() if k != d.customer_id and v == m_uid]:
+                                state.customer_user_ids.pop(other_cid, None)
+                                state.customer_labels.pop(other_cid, None)
+                            state.customer_labels[d.customer_id] = m_name
+                            state.customer_user_ids[d.customer_id] = m_uid
+                        labels_map[d.customer_id] = m_name
+                        cid_uid_map[d.customer_id] = m_uid
             if d.customer_id not in labels_map and state.pending_entry_bindings:
                 now_bind_ts = time.time()
                 with state.lock:
@@ -611,29 +781,36 @@ def run_person_recognition(
                     if d.customer_id not in state.customer_labels and len(state.pending_entry_bindings) == 1:
                         pb = state.pending_entry_bindings.pop(0)
                         state.customer_labels[d.customer_id] = pb["name"]
+                        if pb.get("user_id"):
+                            state.customer_user_ids[d.customer_id] = pb["user_id"]
+                            cid_uid_map[d.customer_id] = pb["user_id"]
                         labels_map[d.customer_id] = pb["name"]
             custom_name = labels_map.get(d.customer_id)
+            enrolled_uid = cid_uid_map.get(d.customer_id)
             short_name = _ascii_label(custom_name) if custom_name else None
             label = f"{short_name} ({obs.confidence*100:.0f}%)" if short_name else f"Khach {d.customer_id} ({obs.confidence*100:.0f}%)"
-            color = (255, 200, 0)
+            color = (60, 230, 120) if enrolled_uid else (255, 200, 0)
             valid_people += 1
             customers_present.append({
                 "customer_id": d.customer_id,
+                "enrolled_user_id": enrolled_uid,
                 "display_name": custom_name,
                 "status": "ACTIVE",
                 "confidence": round(obs.confidence, 2),
-                "reason": d.reason or "active",
+                "reason": "face_id_matched" if enrolled_uid else (d.reason or "active"),
                 "x_norm": x_norm,
             })
         elif d and d.status == 'HOLD' and obs.track in last_track_cid:
             cid_hold = last_track_cid[obs.track]
             custom_name = labels_map.get(cid_hold)
+            enrolled_uid = cid_uid_map.get(cid_hold)
             short_name = _ascii_label(custom_name) if custom_name else None
             label = f"{short_name} ({obs.confidence*100:.0f}%)" if short_name else f"Khach {cid_hold} ({obs.confidence*100:.0f}%)"
-            color = (255, 200, 0)
+            color = (60, 230, 120) if enrolled_uid else (255, 200, 0)
             valid_people += 1
             customers_present.append({
                 "customer_id": cid_hold,
+                "enrolled_user_id": enrolled_uid,
                 "display_name": custom_name,
                 "status": "HOLD",
                 "confidence": round(obs.confidence, 2),
@@ -1239,7 +1416,9 @@ def camera_inference_loop():
             if FACE_FEATURES_AVAILABLE and FACE_MODELS_DIR.is_dir():
                 try:
                     face_encoder = FaceFeatures(FACE_MODELS_DIR)
-                    print(f"[AI Vision] Async Face anchor enabled (YuNet + SFace)", flush=True)
+                    state.face_encoder_ref = face_encoder
+                    load_enrolled_faces()
+                    print(f"[AI Vision] Async Face anchor + Persistent Face ID enabled (YuNet + SFace)", flush=True)
                 except Exception as fe:
                     print(f"[AI Vision] Face anchor disabled: {fe}", flush=True)
         except Exception as e:
@@ -1318,6 +1497,7 @@ def camera_inference_loop():
             state.customer_count = 0
             state.customer_detected = False
             state.customer_labels.clear()
+            state.customer_user_ids.clear()
             state.pending_entry_bindings.clear()
             state.reset_customers_requested = False
         print("[AI Vision] Reset customer IDs, face gallery, and interaction log.", flush=True)
@@ -1364,7 +1544,8 @@ def camera_inference_loop():
                         ))
                 if face_encoder is not None and obs_for_face:
                     try:
-                        face_encoder.assign(frame_copy, obs_for_face)
+                        with state.face_infer_lock:
+                            face_encoder.assign(frame_copy, obs_for_face)
                     except Exception:
                         pass
                 with reid_cache_lock:
@@ -1757,6 +1938,10 @@ def camera_inference_loop():
             else:
                 p_frame = raw_p.copy()
 
+            # Save clean raw BGR frame for instant 1-click Face ID enrollment
+            with state.person_raw_lock:
+                state.last_person_raw_frame = p_frame.copy()
+
             # Submit latest frame to async PersonAIWorker (non-blocking, ~0.01 ms!)
             if person_model is not None:
                 person_ai_slot.put(p_frame.copy())
@@ -1920,6 +2105,8 @@ def camera_inference_loop():
         if is_dual and shelf_hand_model is not None:
             shelf_hand_slot.put(frame)
         elif (not is_dual) and person_model is not None and state.model_mode in ("both", "person"):
+            with state.person_raw_lock:
+                state.last_person_raw_frame = frame.copy()
             person_ai_slot.put(frame.copy())
 
         # Read latest AI overlay state without blocking capture/stream
@@ -2201,6 +2388,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "customer_count": state.customer_count,
                     "customers_present": state.customers_present,
                     "customer_labels": state.customer_labels,
+                    "customer_user_ids": state.customer_user_ids,
+                    "enrolled_face_count": len(state.enrolled_faces),
                     "recent_interactions": state.recent_interactions,
                     "recent_pickup_events": state.recent_pickup_events,
                     "detections_count": len(state.detections),
@@ -2234,6 +2423,31 @@ class RequestHandler(BaseHTTPRequestHandler):
                 state.camera_active = True
             print("[AI Vision] Received /api/start -> activating cameras.", flush=True)
             self.send_json_response(200, {"success": True, "running": True, "camera_active": True, "message": "Đã bật lại Camera AI"})
+            return
+
+        if self.path == '/api/enroll-face':
+            try:
+                content_len = int(self.headers.get('Content-Length', 0))
+                body = self.rfile.read(content_len).decode('utf-8')
+                data = json.loads(body or '{}')
+                uid = str(data.get('user_id') or '').strip()
+                name = str(data.get('name') or '').strip()
+                samples = max(1, min(6, int(data.get('samples') or 4)))
+                if not uid or not name:
+                    self.send_json_response(400, {"success": False, "error": "Thiếu user_id hoặc tên khách hàng"})
+                    return
+                ok, msg, embs = enroll_face_from_live_camera(uid, name, samples=samples)
+                self.send_json_response(200 if ok else 400, {
+                    "success": ok,
+                    "user_id": uid,
+                    "name": name,
+                    "sample_count": len(embs),
+                    "embeddings": embs,
+                    "message": msg,
+                    "error": None if ok else msg,
+                })
+            except Exception as e:
+                self.send_json_response(500, {"success": False, "error": str(e)})
             return
 
         if self.path == '/api/control':
@@ -2297,18 +2511,42 @@ class RequestHandler(BaseHTTPRequestHandler):
                     if 'customer_id' in data and 'customer_name' in data:
                         cid_key = str(data['customer_id']).strip()
                         cname_val = str(data['customer_name'] or '').strip()
+                        cuid_val = str(data.get('user_id') or '').strip()
                         if cid_key:
                             if cname_val:
                                 norm_new = _ascii_label(cname_val).lower().strip()
                                 for other_cid in [k for k, v in state.customer_labels.items() if k != cid_key and _ascii_label(v).lower().strip() == norm_new]:
                                     state.customer_labels.pop(other_cid, None)
+                                    state.customer_user_ids.pop(other_cid, None)
                                 state.customer_labels[cid_key] = cname_val
+                                if cuid_val:
+                                    state.customer_user_ids[cid_key] = cuid_val
                                 state.pending_entry_bindings = [
                                     pb for pb in state.pending_entry_bindings
                                     if _ascii_label(pb.get("name", "")).lower().strip() != norm_new
                                 ]
                             else:
                                 state.customer_labels.pop(cid_key, None)
+                                state.customer_user_ids.pop(cid_key, None)
+                    if isinstance(data.get('sync_enrolled_faces'), dict):
+                        synced = {}
+                        for uid_k, entry in data['sync_enrolled_faces'].items():
+                            ename = str(entry.get('name') or '').strip()
+                            vecs = []
+                            for vec in entry.get('embeddings') or []:
+                                nv = reid_normalize(vec) if REID_AVAILABLE else None
+                                if nv is not None and nv.size >= 64:
+                                    vecs.append(nv)
+                            if ename and vecs:
+                                synced[str(uid_k)] = {"user_id": str(uid_k), "name": ename, "embeddings": vecs[:12]}
+                        state.enrolled_faces = synced
+                        threading.Thread(target=save_enrolled_faces, daemon=True).start()
+                    if data.get('delete_enrolled_face'):
+                        del_uid = str(data['delete_enrolled_face']).strip()
+                        state.enrolled_faces.pop(del_uid, None)
+                        for other_cid in [k for k, v in state.customer_user_ids.items() if v == del_uid]:
+                            state.customer_user_ids.pop(other_cid, None)
+                        threading.Thread(target=save_enrolled_faces, daemon=True).start()
                     if data.get('reset_customers'):
                         state.reset_customers_requested = True
                     if isinstance(data.get('bind_customer_entry'), dict):

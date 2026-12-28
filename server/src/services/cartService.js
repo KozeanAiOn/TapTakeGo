@@ -204,12 +204,121 @@ export function getActiveCart(userId = null) {
 }
 
 /**
- * Get all currently active carts in the store
+ * Get all currently active carts in the store (excluding orphan carts from deleted users)
  */
 export function getAllActiveCarts() {
+  const validUserIds = new Set((store.data.users || []).map((u) => u._id));
   return store.data.virtualCarts.filter(
-    (c) => c.status === 'Shopping' || c.status === 'Checkout_Pending'
+    (c) =>
+      (c.status === 'Shopping' || c.status === 'Checkout_Pending') &&
+      validUserIds.has(c.user_id)
   );
+}
+
+/**
+ * Cancel / Delete an erroneous active bill without forcing payment.
+ * Optionally releases the customer from inside the store.
+ */
+export function cancelOrDeleteCart({ cartId = null, userId = null, releaseCustomer = false } = {}) {
+  const cart = store.data.virtualCarts.find(
+    (c) =>
+      (c.status === 'Shopping' || c.status === 'Checkout_Pending') &&
+      ((cartId && c._id === cartId) || (!cartId && userId && c.user_id === userId))
+  );
+
+  if (!cart) {
+    return { success: false, reason: 'Không tìm thấy hóa đơn đang mở để xóa' };
+  }
+
+  const now = new Date().toISOString();
+  cart.status = 'Cancelled';
+  cart.items = [];
+  cart.total_amount = 0;
+  cart.vietQR = null;
+  cart.updated_at = now;
+
+  if (releaseCustomer) {
+    const customer = store.data.users.find((u) => u._id === cart.user_id);
+    if (customer) {
+      customer.is_in_store = false;
+      syncCustomerExitToCamera(customer).catch(() => {});
+    }
+    const openVisit = (store.data.gateVisits || []).find(
+      (v) => v.customerId === cart.user_id && !v.exitAt
+    );
+    if (openVisit) {
+      openVisit.exitAt = now;
+      openVisit.exitSource = 'ADMIN_CANCEL';
+    }
+    if (store.data.activeGate.activeShopperId === cart.user_id) {
+      const otherInStore = store.data.users.find(
+        (u) => u.is_in_store && u._id !== cart.user_id && u.role !== 'admin'
+      );
+      store.data.activeGate.activeShopperId = otherInStore ? otherInStore._id : null;
+    }
+  }
+
+  store.saveData();
+  emitRealtime('cart_updated', cart);
+  emitRealtime('users_status_updated');
+
+  return {
+    success: true,
+    cart,
+    message: releaseCustomer
+      ? `Đã xóa hóa đơn #${cart.order_code} của ${cart.customer_name} và cho khách ra khỏi cửa hàng.`
+      : `Đã xóa hóa đơn lỗi #${cart.order_code} của ${cart.customer_name}.`
+  };
+}
+
+/**
+ * Remove a single mistaken product line from an active bill and refresh its VietQR.
+ */
+export async function removeCartItem({ cartId, productId }) {
+  const cart = store.data.virtualCarts.find(
+    (c) => c._id === cartId && (c.status === 'Shopping' || c.status === 'Checkout_Pending')
+  );
+  if (!cart) {
+    return { success: false, reason: 'Không tìm thấy hóa đơn đang mở' };
+  }
+  const idx = (cart.items || []).findIndex(
+    (i) => i.product_id === productId || i.sku === productId || i.name === productId
+  );
+  if (idx === -1) {
+    return { success: false, reason: 'Không tìm thấy sản phẩm trong hóa đơn' };
+  }
+  const [removed] = cart.items.splice(idx, 1);
+  cart.total_amount = cart.items.reduce((sum, i) => sum + (Number(i.subtotal) || 0), 0);
+  cart.updated_at = new Date().toISOString();
+
+  const settings = store.data.settings;
+  if (settings && cart.total_amount > 0) {
+    try {
+      cart.vietQR = await generateVietQR({
+        bankId: settings.bank_id,
+        bankAccount: settings.bank_account,
+        accountName: settings.account_name,
+        amount: cart.total_amount,
+        content: `${cart.order_code}`
+      });
+    } catch (e) {
+      console.warn('QR update notice:', e.message);
+    }
+  } else {
+    cart.vietQR = null;
+    if (cart.status === 'Checkout_Pending') {
+      cart.status = 'Shopping';
+    }
+  }
+
+  store.saveData();
+  emitRealtime('cart_updated', cart);
+  emitRealtime('users_status_updated');
+  return {
+    success: true,
+    cart,
+    message: `Đã bỏ "${removed.name}" khỏi hóa đơn #${cart.order_code}.`
+  };
 }
 
 /**
@@ -976,43 +1085,91 @@ export async function handleCustomerAtGate(userId = null) {
 }
 
 /**
- * Handle SePay Bank Payment Webhook
+ * Handle SePay Bank Payment Webhook (and Admin Manual Confirmation)
  */
 export async function processPaymentWebhook(paymentPayload) {
-  const { content, transferAmount, id, transactionDate, order_code, user_id } = paymentPayload;
+  const {
+    content,
+    description,
+    code,
+    transferType,
+    transferAmount,
+    id,
+    transactionDate,
+    order_code,
+    user_id,
+    cart_id,
+    payment_method
+  } = paymentPayload || {};
 
-  console.log(`[Payment Webhook] Received payment: ${transferAmount} VND with content: "${content}"`);
+  // Ignore outgoing transfers from the merchant bank account
+  if (String(transferType || '').toLowerCase() === 'out') {
+    return { success: false, ignored: true, reason: 'Bỏ qua giao dịch tiền ra (transferType=out)' };
+  }
+
+  const combinedText = [order_code, code, content, description].filter(Boolean).join(' ');
+  console.log(`[Payment Webhook] Received payment: ${transferAmount} VND | text: "${combinedText}"`);
 
   // Extract order code (supports legacy TTG1234 and unique dated TTG202612050001)
-  let detectedCode = order_code || null;
-  if (!detectedCode && content) {
-    const match = content.match(/TTG\d{4,16}/i);
+  let detectedCode = order_code ? String(order_code).trim().toUpperCase() : null;
+  if (!detectedCode && code) {
+    const mCode = String(code).match(/TTG\d{4,16}/i);
+    if (mCode) detectedCode = mCode[0].toUpperCase();
+  }
+  if (!detectedCode && combinedText) {
+    const match = combinedText.match(/TTG\d{4,16}/i);
     if (match) detectedCode = match[0].toUpperCase();
   }
 
+  const activeBillCarts = getAllActiveCarts().filter(
+    (c) => Array.isArray(c.items) && c.items.length > 0 && Number(c.total_amount) > 0
+  );
+
   let cart = null;
-  if (detectedCode) {
+  if (cart_id) {
+    cart = activeBillCarts.find((c) => c._id === cart_id) ||
+      store.data.virtualCarts.find((c) => c._id === cart_id && c.status !== 'Completed' && c.status !== 'Cancelled');
+  }
+
+  if (!cart && detectedCode) {
     cart = store.data.virtualCarts.find(
-      (c) => c.order_code === detectedCode && c.status !== 'Completed'
+      (c) =>
+        String(c.order_code || '').toUpperCase() === detectedCode &&
+        c.status !== 'Completed' &&
+        c.status !== 'Cancelled'
     );
   }
 
   if (!cart && user_id) {
-    cart = getUserActiveCart(user_id);
+    const uc = getUserActiveCart(user_id);
+    if (uc && Array.isArray(uc.items) && uc.items.length > 0) {
+      cart = uc;
+    }
+  }
+
+  const paidNum = Number(transferAmount) || 0;
+  if (!cart && paidNum > 0 && activeBillCarts.length > 0) {
+    // Prefer exact amount match among active bills (Checkout_Pending first)
+    const exactMatches = activeBillCarts
+      .filter((c) => Math.round(Number(c.total_amount)) === Math.round(paidNum))
+      .sort((a, b) => (b.status === 'Checkout_Pending' ? 1 : 0) - (a.status === 'Checkout_Pending' ? 1 : 0));
+    if (exactMatches.length > 0) {
+      cart = exactMatches[0];
+    }
+  }
+
+  if (!cart && activeBillCarts.length > 0) {
+    cart =
+      activeBillCarts.find((c) => c.status === 'Checkout_Pending') ||
+      activeBillCarts[activeBillCarts.length - 1];
   }
 
   if (!cart) {
-    // Find any Checkout_Pending or Shopping cart
-    cart = store.data.virtualCarts.find(
-      (c) => c.status === 'Checkout_Pending' || c.status === 'Shopping'
-    );
-  }
-
-  if (!cart) {
-    return { success: false, reason: 'Không tìm thấy giỏ hàng phù hợp để thanh toán' };
+    return { success: false, reason: 'Không tìm thấy hóa đơn có sản phẩm phù hợp để thanh toán' };
   }
 
   // Create Completed Order record
+  const nowIso = new Date().toISOString();
   const newOrder = {
     _id: 'ord_' + Date.now().toString(36),
     order_code: cart.order_code || generateUniqueOrderCode(),
@@ -1022,12 +1179,12 @@ export async function processPaymentWebhook(paymentPayload) {
     rfid_card_id: cart.rfid_card_id,
     items: [...cart.items],
     total_amount: cart.total_amount,
-    paid_amount: Number(transferAmount) || cart.total_amount,
+    paid_amount: paidNum || cart.total_amount,
     payment_status: 'Completed',
-    payment_method: 'VietQR / SePay',
+    payment_method: payment_method || 'VietQR / SePay',
     transaction_id: id || ('TXN_' + Date.now()),
-    transaction_date: transactionDate || new Date().toISOString(),
-    created_at: new Date().toISOString()
+    transaction_date: transactionDate || nowIso,
+    created_at: nowIso
   };
 
   store.data.orders.unshift(newOrder);
@@ -1043,9 +1200,17 @@ export async function processPaymentWebhook(paymentPayload) {
   // Mark cart as Completed and release heavy base64 QR payload
   cart.status = 'Completed';
   cart.vietQR = null;
-  cart.updated_at = new Date().toISOString();
+  cart.updated_at = nowIso;
 
-  // Mark ONLY this specific customer as left the store
+  // Close open gate visit and mark ONLY this specific customer as left the store
+  const openVisit = (store.data.gateVisits || []).find(
+    (v) => v.customerId === cart.user_id && !v.exitAt
+  );
+  if (openVisit) {
+    openVisit.exitAt = nowIso;
+    openVisit.exitSource = 'PAYMENT_EXIT';
+  }
+
   const customer = store.data.users.find((u) => u._id === cart.user_id);
   if (customer) {
     customer.is_in_store = false;

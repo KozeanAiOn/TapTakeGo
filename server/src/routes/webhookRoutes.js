@@ -2,8 +2,20 @@ import crypto from 'crypto';
 import express from 'express';
 import store from '../db/store.js';
 import { processPaymentWebhook } from '../services/cartService.js';
+import { requireAdmin } from '../utils/security.js';
 
 const router = express.Router();
+const recentWebhooks = [];
+
+function logWebhookAttempt(entry) {
+  recentWebhooks.unshift({
+    time: new Date().toISOString(),
+    ...entry
+  });
+  if (recentWebhooks.length > 20) {
+    recentWebhooks.length = 20;
+  }
+}
 
 function tokensMatch(a, b) {
   const ha = crypto.createHash('sha256').update(String(a || '')).digest();
@@ -25,19 +37,33 @@ router.post('/payment', async (req, res) => {
     if (requiresStrictToken || process.env.STRICT_WEBHOOK_AUTH === 'true') {
       if (!authHeader) {
         console.warn('⚠️ [Webhook] Missing Authorization header');
+        logWebhookAttempt({ ok: false, httpStatus: 401, reason: 'Thiếu header Authorization từ SePay' });
         return res.status(401).json({ success: false, message: 'Missing Authorization token' });
       }
       const token = authHeader.replace(/^(Apikey|Bearer)\s+/i, '').trim();
       if (!tokensMatch(token, configuredToken)) {
         console.warn('⚠️ [Webhook] Unauthorized webhook call received');
+        logWebhookAttempt({ ok: false, httpStatus: 401, reason: 'Sai SePay API Token (không khớp mục Cài đặt)' });
         return res.status(401).json({ success: false, message: 'Invalid API Token' });
       }
     }
 
-    const payload = req.body;
-    console.log(' Webhook SePay payload received:', JSON.stringify(payload));
+    const payload = req.body || {};
+    console.log('💳 Webhook SePay payload received:', JSON.stringify(payload));
 
     const result = await processPaymentWebhook(payload);
+    logWebhookAttempt({
+      ok: Boolean(result.success),
+      httpStatus: 200,
+      gateway: payload.gateway || '',
+      amount: Number(payload.transferAmount) || 0,
+      code: result.order?.order_code || payload.code || payload.order_code || '',
+      content: String(payload.content || payload.description || '').slice(0, 80),
+      reason: result.success
+        ? `Mở cổng thành công cho đơn #${result.order?.order_code}`
+        : (result.reason || 'Không khớp hóa đơn nào')
+    });
+
     if (!result.success) {
       return res.status(200).json({
         success: false,
@@ -52,8 +78,17 @@ router.post('/payment', async (req, res) => {
     });
   } catch (err) {
     console.error('Error handling payment webhook:', err);
+    logWebhookAttempt({ ok: false, httpStatus: 500, reason: err.message });
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+// Admin: inspect recent incoming SePay webhook attempts
+router.get('/logs', requireAdmin, (req, res) => {
+  res.json({
+    success: true,
+    data: recentWebhooks
+  });
 });
 
 // Test webhook endpoint

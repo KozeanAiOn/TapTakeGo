@@ -55,6 +55,7 @@ const char* DEVICE_API_KEY      = "";
 const char* MQTT_RFID_TOPIC     = "store/gate/rfid";
 const char* MQTT_STATUS_TOPIC   = "store/gate/status";
 const char* MQTT_FEEDBACK_TOPIC = "store/gate/feedback";
+const char* MQTT_EXIT_TOPIC     = "store/gate/exit";
 
 // ==============================================================================
 // 2. CAU HINH CHAN RC522 (VSPI) & LED BAO TRANG THAI
@@ -410,6 +411,11 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     msg += (char)payload[i];
   }
   Serial.printf("<< [MQTT IN %s] %s\n", topic, msg.c_str());
+  if (String(topic) == MQTT_EXIT_TOPIC && msg.indexOf("\"OPEN\"") >= 0) {
+    Serial.println(">> [CONG RA] DA THANH TOAN THANH CONG -> MO CONG RA!");
+    blinkLed(2, 350, 120);
+    return;
+  }
   handleFeedbackMessage(msg);
 }
 
@@ -488,6 +494,7 @@ void ensureWiFiAndMQTT() {
     mqttFailCount = 0;
     Serial.println("[MQTT] Da ket noi thanh cong! San sang gui the RFID khong day len Web.");
     mqttClient.subscribe(MQTT_FEEDBACK_TOPIC);
+    mqttClient.subscribe(MQTT_EXIT_TOPIC);
     publishStatus(true);
     blinkLed(2, 70, 70);
   } else {

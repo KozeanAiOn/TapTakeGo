@@ -35,11 +35,16 @@ const changePasswordRateLimiter = createRateLimiter({
   message: 'Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng chờ vài phút rồi thử lại.'
 });
 
-// Helper to sanitize user object (don't leak plain password in lists)
+// Helper to sanitize user object (don't leak plain password or bulky face vectors in lists)
 function sanitizeUser(user) {
   if (!user) return null;
-  const { password, ...safeUser } = user;
-  return safeUser;
+  const { password, face_embeddings, ...safeUser } = user;
+  const faceCount = Array.isArray(face_embeddings) ? face_embeddings.length : 0;
+  return {
+    ...safeUser,
+    has_face_id: faceCount > 0,
+    face_sample_count: faceCount
+  };
 }
 
 /**
@@ -230,6 +235,8 @@ router.get('/customers-monitoring', requireAdmin, (req, res) => {
     role: u.role || 'customer',
     rfid_card_id: u.rfid_card_id,
     is_in_store: u.is_in_store || false,
+    has_face_id: Array.isArray(u.face_embeddings) && u.face_embeddings.length > 0,
+    face_sample_count: Array.isArray(u.face_embeddings) ? u.face_embeddings.length : 0,
     created_at: u.created_at
   }));
 
@@ -266,6 +273,8 @@ router.get('/customers-monitoring', requireAdmin, (req, res) => {
         .filter((o) => o.payment_status === 'Completed')
         .reduce((sum, o) => sum + (o.total_amount || 0), 0);
 
+      const faceCount = Array.isArray(customer.face_embeddings) ? customer.face_embeddings.length : 0;
+
       return {
         _id: customer._id,
         name: customer.name,
@@ -273,9 +282,13 @@ router.get('/customers-monitoring', requireAdmin, (req, res) => {
         has_password: Boolean(customer.password),
         rfid_card_id: customer.rfid_card_id,
         role: customer.role || 'customer',
+        has_face_id: faceCount > 0,
+        face_sample_count: faceCount,
+        face_enrolled_at: customer.face_enrolled_at || null,
         created_at: customer.created_at,
         is_in_store: isInStore,
         current_cart: activeCart ? {
+          _id: activeCart._id,
           order_code: activeCart.order_code,
           items: activeCart.items,
           total_amount: activeCart.total_amount,
@@ -326,6 +339,14 @@ router.delete('/users/:id', requireAdmin, (req, res) => {
   }
 
   const deleted = store.data.users.splice(index, 1);
+  // Cancel any active virtual carts left behind by the deleted user
+  for (const c of store.data.virtualCarts || []) {
+    if (c.user_id === deleted[0]._id && (c.status === 'Shopping' || c.status === 'Checkout_Pending')) {
+      c.status = 'Cancelled';
+      c.vietQR = null;
+      emitRealtime('cart_updated', c);
+    }
+  }
   store.saveData();
   emitRealtime('users_status_updated');
 

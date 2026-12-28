@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url';
 import http from 'http';
 import fs from 'fs';
 import store from '../db/store.js';
+import { emitRealtime } from '../services/cartService.js';
 import {
   requireAdmin,
   requireAdminOrQueryToken,
@@ -176,6 +177,19 @@ function mapAiCidToStoreUser(cid, liveStats) {
   if (!cid) return null;
   const customers = (store.data.users || []).filter((u) => u.role !== 'admin');
   if (customers.length === 0) return null;
+
+  // 0. Highest priority: Direct Face ID verified user_id straight from Camera AI!
+  const faceVerifiedUid = liveStats?.customer_user_ids?.[cid];
+  if (faceVerifiedUid) {
+    const faceUser = customers.find((u) => u._id === faceVerifiedUid);
+    if (faceUser) {
+      if (customerUserMap[cid] !== faceUser._id) {
+        bindCidToUser(cid, faceUser, faceUser.name);
+        persistAiState();
+      }
+      return faceUser;
+    }
+  }
 
   const liveLabel = String(liveStats?.customer_labels?.[cid] || '').trim();
   const cachedLabel = String(customerLabels[cid] || '').trim();
@@ -368,12 +382,51 @@ export async function syncCustomerExitToCamera(user) {
   }).catch(() => {});
 }
 
+let lastFaceSyncMs = 0;
+
+function buildEnrolledFacesPayload() {
+  const out = {};
+  for (const u of store.data.users || []) {
+    if (u.role === 'admin') continue;
+    if (Array.isArray(u.face_embeddings) && u.face_embeddings.length > 0) {
+      out[u._id] = {
+        user_id: u._id,
+        name: u.name,
+        embeddings: u.face_embeddings.slice(0, 12)
+      };
+    }
+  }
+  return out;
+}
+
+function syncEnrolledFacesToPython(force = false) {
+  const now = Date.now();
+  if (!force && now - lastFaceSyncMs < 8000) return;
+  lastFaceSyncMs = now;
+  const payload = buildEnrolledFacesPayload();
+  forwardControl({ sync_enrolled_faces: payload }).catch(() => {});
+}
+
 async function autoSyncLabelsWithStats(liveStats) {
   if (!liveStats || !Array.isArray(liveStats.customers_present)) return;
   const pyLabels = liveStats.customer_labels || {};
+  const pyUserIds = liveStats.customer_user_ids || {};
 
-  // 1. Absorb any bindings created on the Python side into Node's customerLabels & customerUserMap (accent-insensitive)
+  // Keep Python's persistent Face ID gallery synced with Raspberry Pi's database
+  const dbFaceCount = Object.keys(buildEnrolledFacesPayload()).length;
+  if (dbFaceCount > 0 && Number(liveStats.enrolled_face_count || 0) !== dbFaceCount) {
+    syncEnrolledFacesToPython(false);
+  }
+
+  // 1. Absorb Face ID verified user_ids & labels from Python into Node's customerUserMap
   let dirty = false;
+  for (const [cid, uid] of Object.entries(pyUserIds)) {
+    const matched = (store.data.users || []).find((u) => u._id === uid && u.role !== 'admin');
+    if (matched && customerUserMap[cid] !== matched._id) {
+      bindCidToUser(cid, matched, matched.name);
+      dirty = true;
+    }
+  }
   for (const [cid, cname] of Object.entries(pyLabels)) {
     const cleanName = String(cname || '').trim();
     if (!cleanName) continue;
@@ -381,10 +434,12 @@ async function autoSyncLabelsWithStats(liveStats) {
       customerLabels[cid] = cleanName;
       dirty = true;
     }
-    const matched = findBestUserByLabel(cleanName, true);
-    if (matched && customerUserMap[cid] !== matched._id) {
-      bindCidToUser(cid, matched, customerLabels[cid] || matched.name);
-      dirty = true;
+    if (!customerUserMap[cid]) {
+      const matched = findBestUserByLabel(cleanName, true);
+      if (matched) {
+        bindCidToUser(cid, matched, customerLabels[cid] || matched.name);
+        dirty = true;
+      }
     }
   }
   if (dirty) {
@@ -502,6 +557,9 @@ router.post('/remote-host', guardHardwareDevice, async (req, res) => {
   store.data.aiState.remotePort = aiConfig.port;
   persistAiState();
   const liveStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
+  if (liveStats) {
+    syncEnrolledFacesToPython(true);
+  }
   console.log(`[AI Vision] Configured AI service target -> http://${aiConfig.host}:${aiConfig.port} (online=${Boolean(liveStats)})`);
   res.json({
     success: true,
@@ -657,37 +715,44 @@ router.post('/stop', requireAdmin, async (req, res) => {
   });
 });
 
-function forwardControl(payloadObj) {
+function forwardPost(endpointPath, payloadObj, timeoutMs = 4500) {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(payloadObj);
     const forwardReq = http.request(
       {
         hostname: aiConfig.host,
         port: aiConfig.port,
-        path: '/api/control',
+        path: endpointPath,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload)
         },
-        timeout: 2000
+        timeout: timeoutMs
       },
       (resp) => {
         let data = '';
         resp.on('data', (c) => (data += c));
         resp.on('end', () => {
           try {
-            resolve(JSON.parse(data));
+            resolve({ statusCode: resp.statusCode || 200, body: JSON.parse(data) });
           } catch {
-            resolve({ success: true, message: 'Đã cập nhật cài đặt' });
+            resolve({ statusCode: resp.statusCode || 200, body: { success: resp.statusCode < 400, message: data } });
           }
         });
       }
     );
+    forwardReq.on('timeout', () => {
+      forwardReq.destroy(new Error('Camera AI phản hồi quá chậm'));
+    });
     forwardReq.on('error', (err) => reject(err));
     forwardReq.write(payload);
     forwardReq.end();
   });
+}
+
+function forwardControl(payloadObj) {
+  return forwardPost('/api/control', payloadObj, 2500).then((r) => r.body);
 }
 
 // 4. CONTROL SETTINGS DYNAMICALLY (Admin)
@@ -781,12 +846,71 @@ router.post('/label-customer', requireAdmin, async (req, res) => {
 
   try {
     persistAiState();
-    await forwardControl({ customer_id: cid, customer_name: resolvedLabel });
+    await forwardControl({
+      customer_id: cid,
+      customer_name: resolvedLabel,
+      user_id: customerUserMap[cid] || ''
+    });
   } catch {
     // AI process may not be running yet; label is cached and re-applied on start
   }
 
   res.json({ success: true, customer_labels: customerLabels, customer_user_map: customerUserMap });
+});
+
+// 4b-2. ENROLL PERSISTENT FACE ID FOR A CUSTOMER (captures live SFace embeddings before entering store!)
+router.post('/enroll-face', requireAdmin, async (req, res) => {
+  const { user_id, samples = 4 } = req.body || {};
+  const user = store.data.users.find((u) => u._id === user_id && u.role !== 'admin');
+  if (!user) {
+    return res.status(404).json({ success: false, message: 'Không tìm thấy tài khoản khách hàng để đăng ký khuôn mặt.' });
+  }
+
+  try {
+    const { statusCode, body } = await forwardPost(
+      '/api/enroll-face',
+      { user_id: user._id, name: user.name, samples: Math.max(1, Math.min(6, Number(samples) || 4)) },
+      8000
+    );
+    if (!body?.success || !Array.isArray(body.embeddings) || body.embeddings.length === 0) {
+      return res.status(statusCode >= 400 ? statusCode : 400).json({
+        success: false,
+        message: body?.error || body?.message || 'Không chụp được khuôn mặt từ Camera AI.'
+      });
+    }
+
+    user.face_embeddings = body.embeddings.slice(0, 12);
+    user.face_enrolled_at = new Date().toISOString();
+    store.saveData();
+    emitRealtime('users_status_updated');
+
+    return res.json({
+      success: true,
+      user_id: user._id,
+      name: user.name,
+      face_sample_count: user.face_embeddings.length,
+      message: body.message || `Đã đăng ký khuôn mặt Face ID cho ${user.name} (${user.face_embeddings.length} mẫu)!`
+    });
+  } catch (err) {
+    return res.status(503).json({
+      success: false,
+      message: `Chưa kết nối được Camera AI để chụp khuôn mặt (${err.message}). Hãy đảm bảo Camera AI đang bật!`
+    });
+  }
+});
+
+// 4b-3. DELETE SAVED FACE ID FOR A CUSTOMER
+router.delete('/enroll-face/:userId', requireAdmin, async (req, res) => {
+  const user = store.data.users.find((u) => u._id === req.params.userId && u.role !== 'admin');
+  if (!user) {
+    return res.status(404).json({ success: false, message: 'Không tìm thấy khách hàng' });
+  }
+  delete user.face_embeddings;
+  delete user.face_enrolled_at;
+  store.saveData();
+  forwardControl({ delete_enrolled_face: user._id }).catch(() => {});
+  emitRealtime('users_status_updated');
+  res.json({ success: true, message: `Đã xóa dữ liệu khuôn mặt Face ID của ${user.name}.` });
 });
 
 // 4c. RESET CUSTOMER IDS & INTERACTION HISTORY (clears stale IDs like C002/C003)

@@ -10,18 +10,27 @@ import {
   Key,
   Shield,
   ShieldCheck,
-  Trash2
+  Trash2,
+  ScanFace,
+  CheckCircle2,
+  X
 } from 'lucide-react';
 
 export default function AdminCustomersTab({
   customers,
   allAccounts,
   aiState,
+  enrollingFaceUserId,
   setShowAddAccountModal,
   fetchCustomers,
   openCustomerDetail,
   handleResetUserPassword,
-  handleDeleteUser
+  handleDeleteUser,
+  handleEnrollCustomerFace,
+  handleDeleteCustomerFace,
+  handleDeleteActiveBill,
+  handleRemoveBillItem,
+  handleConfirmActiveBillPaid
 }) {
   const inStoreCustomers = customers.filter((c) => c.is_in_store);
 
@@ -133,14 +142,26 @@ export default function AdminCustomersTab({
                         <div className="space-y-1.5">
                           <div className="divide-y divide-slate-200/60 max-h-32 overflow-y-auto pr-1">
                             {cart.items.map((item, idx) => (
-                              <div key={idx} className="py-1.5 flex items-center justify-between text-xs">
-                                <span className="font-semibold text-slate-800 truncate pr-2">
+                              <div key={idx} className="py-1.5 flex items-center justify-between text-xs gap-1.5">
+                                <span className="font-semibold text-slate-800 truncate pr-1">
                                   • {item.name}{' '}
                                   <span className="text-slate-500 font-mono">(x{item.quantity})</span>
                                 </span>
-                                <span className="font-bold text-blue-600 font-mono shrink-0">
-                                  {formatVND(item.subtotal)}
-                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <span className="font-bold text-blue-600 font-mono">
+                                    {formatVND(item.subtotal)}
+                                  </span>
+                                  {cart._id && handleRemoveBillItem && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveBillItem(cart._id, item.product_id || item.name, item.name)}
+                                      className="p-0.5 text-rose-500 hover:bg-rose-100 rounded"
+                                      title={`Bỏ "${item.name}" khỏi bill`}
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             ))}
                           </div>
@@ -150,6 +171,30 @@ export default function AdminCustomersTab({
                               {formatVND(cart.total_amount)}
                             </span>
                           </div>
+                          {cart._id && (
+                            <div className="pt-2 flex flex-wrap items-center gap-1.5">
+                              {handleDeleteActiveBill && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteActiveBill({ ...cart, customer_name: c.name }, false)}
+                                  className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold inline-flex items-center gap-1 transition"
+                                  title="Xóa bill lỗi (không ép thanh toán)"
+                                >
+                                  <Trash2 className="w-3 h-3" /> Xóa Bill lỗi
+                                </button>
+                              )}
+                              {handleConfirmActiveBillPaid && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleConfirmActiveBillPaid({ ...cart, customer_name: c.name, user_id: c._id })}
+                                  className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                                  title="Xác nhận khách đã chuyển khoản và mở cổng ra"
+                                >
+                                  <CheckCircle2 className="w-3 h-3" /> Đã TT &amp; Mở cổng
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       ) : aiHeldItems.length > 0 ? (
                         <div className="space-y-1">
@@ -218,6 +263,7 @@ export default function AdminCustomersTab({
                 <th className="p-3">Tên Đăng Nhập / SĐT</th>
                 <th className="p-3">Mật Khẩu</th>
                 <th className="p-3">Mã Thẻ RFID</th>
+                <th className="p-3">Face ID (Khuôn Mặt)</th>
                 <th className="p-3">Vai Trò</th>
                 <th className="p-3">Tình Trạng</th>
                 <th className="p-3 rounded-r-xl text-right">Thao Tác</th>
@@ -271,6 +317,49 @@ export default function AdminCustomersTab({
                     </td>
 
                     <td className="p-3 font-mono font-bold text-slate-700 text-xs">{acc.rfid_card_id}</td>
+
+                    <td className="p-3">
+                      {isAdmin ? (
+                        <span className="text-[11px] text-slate-400">—</span>
+                      ) : (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {acc.has_face_id ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              <ScanFace className="w-3 h-3" /> Đã lưu ({acc.face_sample_count || 1})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-500">
+                              Chưa đăng ký
+                            </span>
+                          )}
+                          {handleEnrollCustomerFace && (
+                            <button
+                              type="button"
+                              disabled={enrollingFaceUserId === acc._id}
+                              onClick={() => handleEnrollCustomerFace(acc)}
+                              className="px-2 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-600 text-blue-700 hover:text-white border border-blue-200 text-[10px] font-bold transition disabled:opacity-50"
+                              title="Cho khách nhìn vào Camera Khách Hàng rồi bấm nút này để lưu Face ID (tự nhận tên khi vào shop)"
+                            >
+                              {enrollingFaceUserId === acc._id
+                                ? 'Đang chụp...'
+                                : acc.has_face_id
+                                  ? '+ Thêm góc mặt'
+                                  : 'Đăng ký Face ID'}
+                            </button>
+                          )}
+                          {acc.has_face_id && handleDeleteCustomerFace && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomerFace(acc)}
+                              className="p-0.5 text-rose-500 hover:bg-rose-50 rounded"
+                              title="Xóa dữ liệu khuôn mặt Face ID"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
 
                     <td className="p-3">
                       <span
