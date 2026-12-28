@@ -97,6 +97,7 @@ export default function AdminPortal() {
   const calibDialogRef = useRef(null);
   const [offlineAlerts, setOfflineAlerts] = useState([]);
   const [mismatchAlerts, setMismatchAlerts] = useState([]);
+  const [fusionAlerts, setFusionAlerts] = useState([]);
   const mismatchSlotsRef = useRef(new Set());
   const [usbTargetSlotId, setUsbTargetSlotId] = useState('KH1_1');
   const [usbConnected, setUsbConnected] = useState(false);
@@ -264,7 +265,13 @@ export default function AdminPortal() {
         };
       });
     };
-    const onPaymentSuccess = () => { fetchOrders(); fetchCustomers(); };
+    const onPaymentSuccess = () => { fetchOrders(); fetchCustomers(); fetchWebhookLogs(); };
+    const onOrdersUpdated = (payload) => {
+      fetchOrders();
+      fetchWebhookLogs();
+      if (payload?.message) setStatusMsg(payload.message);
+    };
+    const onWebhookLogsUpdated = () => { fetchWebhookLogs(); };
     const onOrdersCleared = () => { fetchOrders(); fetchCustomers(); };
     const onGateEventsCleared = () => { fetchGateState(); };
     const onCartUpdated = () => { fetchActiveShoppers(); fetchCustomers(); };
@@ -286,8 +293,18 @@ export default function AdminPortal() {
     };
 
     const onScaleCameraUnmatched = (payload) => {
-      if (payload?.message) {
-        setStatusMsg(payload.message);
+      if (!payload) return;
+      if (payload.cleared && payload.key) {
+        setFusionAlerts((prev) => prev.filter((item) => item.key !== payload.key));
+        setStatusMsg('');
+        return;
+      }
+      if (payload.message) {
+        const key = payload.key || payload.slot_id || payload.product_name || 'GLOBAL';
+        setFusionAlerts((prev) => [
+          { ...payload, key },
+          ...prev.filter((item) => item.key !== key)
+        ].slice(0, 5));
       }
     };
 
@@ -362,6 +379,8 @@ export default function AdminPortal() {
     socket.on('sensor_reading', onSensorReading);
     socket.on('scale_command_ack', onScaleCommandAck);
     socket.on('payment_success', onPaymentSuccess);
+    socket.on('orders_updated', onOrdersUpdated);
+    socket.on('webhook_logs_updated', onWebhookLogsUpdated);
     socket.on('orders_cleared', onOrdersCleared);
     socket.on('gate_events_cleared', onGateEventsCleared);
     socket.on('cart_updated', onCartUpdated);
@@ -377,6 +396,8 @@ export default function AdminPortal() {
       socket.off('sensor_reading', onSensorReading);
       socket.off('scale_command_ack', onScaleCommandAck);
       socket.off('payment_success', onPaymentSuccess);
+      socket.off('orders_updated', onOrdersUpdated);
+      socket.off('webhook_logs_updated', onWebhookLogsUpdated);
       socket.off('orders_cleared', onOrdersCleared);
       socket.off('gate_events_cleared', onGateEventsCleared);
       socket.off('cart_updated', onCartUpdated);
@@ -507,6 +528,9 @@ export default function AdminPortal() {
           res.mismatchAlerts.map((a) => String(a.slot_id || '').trim().toUpperCase()).filter(Boolean)
         );
         setMismatchAlerts(res.mismatchAlerts);
+      }
+      if (res && Array.isArray(res.fusionAlerts)) {
+        setFusionAlerts(res.fusionAlerts);
       }
     } catch (e) {
       console.warn('Error fetching system health:', e);
@@ -1484,6 +1508,17 @@ export default function AdminPortal() {
     }
   };
 
+  const handleClearWebhookLogs = async () => {
+    if (!window.confirm('Bạn có chắc muốn xóa toàn bộ nhật ký Webhook SePay không?')) return;
+    try {
+      await apiFetch('/webhook/logs', { method: 'DELETE' });
+      setWebhookLogs([]);
+      setStatusMsg('✓ Đã xóa toàn bộ nhật ký Webhook SePay');
+    } catch (err) {
+      alert('Lỗi xóa nhật ký Webhook: ' + err.message);
+    }
+  };
+
   const handleEnrollCustomerFace = async (user) => {
     if (!user?._id) return;
     setEnrollingFaceUserId(user._id);
@@ -1974,11 +2009,14 @@ export default function AdminPortal() {
         </div>
       )}
 
-      {/* Sensor / Camera Offline Health Alert Banner (IT-19) */}
+      {/* Sensor / Camera Offline Health Alert Banner (IT-10) */}
       {offlineAlerts.length > 0 && (
-        <div className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-rose-800 shadow-sm">
+        <div
+          role="alert"
+          className="bg-rose-50 border border-rose-300 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-rose-900 shadow-sm"
+        >
           <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <AlertTriangle aria-hidden="true" className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed">
               <span className="font-bold">Cảnh báo mất kết nối thiết bị ({offlineAlerts.length}): </span>
               {offlineAlerts.map((a, idx) => (
@@ -1990,6 +2028,41 @@ export default function AdminPortal() {
               <span className="text-rose-700">· Giỏ hàng đã xác nhận được bảo toàn, tạm chặn giao dịch ảo.</span>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Camera ↔ Loadcell Fusion Rejection Banner (IT-07 / IT-08 / IT-09) */}
+      {fusionAlerts.length > 0 && (
+        <div
+          role="alert"
+          className="bg-amber-50 border-2 border-amber-400 rounded-2xl px-4 py-3 flex flex-wrap items-start justify-between gap-3 text-amber-950 shadow-sm"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <AlertTriangle aria-hidden="true" className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed space-y-1 min-w-0">
+              <div className="font-extrabold text-amber-900 flex flex-wrap items-center gap-2">
+                <span>Cảnh báo kiểm tra ghép nối Camera ↔ Cân ({fusionAlerts.length})</span>
+                <span className="px-2 py-0.5 rounded-full bg-amber-700 text-white text-[10px] font-bold">
+                  Đã chặn cộng tiền nhầm
+                </span>
+              </div>
+              {fusionAlerts.map((fa) => (
+                <div key={fa.key} className="text-amber-900 font-medium">
+                  {fa.slot_id && <span className="font-mono font-bold mr-1.5">[{fa.slot_id}]</span>}
+                  {fa.reason && <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-950 font-bold mr-1.5">{fa.reason}</span>}
+                  <span>{fa.message}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFusionAlerts([])}
+            aria-label="Đóng cảnh báo ghép nối"
+            className="min-h-7 min-w-7 px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-bold transition inline-flex items-center justify-center shrink-0"
+          >
+            <X aria-hidden="true" className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
@@ -2786,6 +2859,7 @@ export default function AdminPortal() {
           handleSaveSettings={handleSaveSettings}
           webhookLogs={webhookLogs}
           fetchWebhookLogs={fetchWebhookLogs}
+          handleClearWebhookLogs={handleClearWebhookLogs}
         />
       )}
 

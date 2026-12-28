@@ -180,13 +180,26 @@ export default function AdminOrdersTab({
                     <span className="text-[10px] text-slate-400">{o.phone_number}</span>
                   </td>
                   <td className="p-3">
-                    <ul className="space-y-0.5">
-                      {o.items.map((i, idx) => (
-                        <li key={idx} className="text-slate-600">
-                          • {i.name} x<strong>{i.quantity}</strong>
-                        </li>
-                      ))}
-                    </ul>
+                    {Array.isArray(o.items) && o.items.length > 0 ? (
+                      <ul className="space-y-0.5">
+                        {o.items.map((i, idx) => (
+                          <li key={idx} className="text-slate-600">
+                            • {i.name} x<strong>{i.quantity}</strong>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <span className="inline-block px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[10px]">
+                          Chuyển khoản không có bill
+                        </span>
+                        {o.transfer_content && (
+                          <p className="text-[11px] text-slate-500 max-w-[240px] truncate" title={o.transfer_content}>
+                            ND: {o.transfer_content}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3 font-extrabold text-slate-900 text-sm">{formatVND(o.total_amount)}</td>
                   <td className="p-3">

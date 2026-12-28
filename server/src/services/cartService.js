@@ -10,9 +10,14 @@ const processedEventIds = new Map();
 const MAX_PROCESSED_EVENTS = 5000;
 const deviceHealthMap = new Map();
 const activeMismatchAlerts = new Map();
+const activeFusionAlerts = new Map();
 
 export function getActiveMismatchAlerts() {
   return Array.from(activeMismatchAlerts.values());
+}
+
+export function getActiveFusionAlerts() {
+  return Array.from(activeFusionAlerts.values());
 }
 
 /**
@@ -118,12 +123,15 @@ export function getSystemHealth() {
   const devices = Array.from(deviceHealthMap.values());
   const offlineDevices = devices.filter((d) => d.status === 'OFFLINE');
   const mismatchAlerts = getActiveMismatchAlerts();
+  const fusionAlerts = getActiveFusionAlerts();
   return {
-    healthy: offlineDevices.length === 0 && mismatchAlerts.length === 0,
+    healthy: offlineDevices.length === 0 && mismatchAlerts.length === 0 && fusionAlerts.length === 0,
     offlineCount: offlineDevices.length,
     offlineDevices,
     mismatchCount: mismatchAlerts.length,
     mismatchAlerts,
+    fusionAlertCount: fusionAlerts.length,
+    fusionAlerts,
     devices,
     updated_at: new Date().toISOString()
   };
@@ -131,6 +139,8 @@ export function getSystemHealth() {
 
 export function resetDeviceHealth() {
   deviceHealthMap.clear();
+  activeMismatchAlerts.clear();
+  activeFusionAlerts.clear();
   for (const slot of store.data.shelfSlots || []) {
     slot.sensor_offline = false;
     delete slot.sensor_health_reason;
@@ -451,8 +461,10 @@ async function applyCartItemDelta({
   unitWeight,
   deltaUnits,
   targetUserId = null,
-  requireActiveShopper = false
+  requireActiveShopper = false,
+  slotId = null
 }) {
+  const alertKey = slotId || product?._id || 'GLOBAL';
   let targetUser = null;
   if (targetUserId) {
     targetUser = store.data.users.find(
@@ -462,19 +474,29 @@ async function applyCartItemDelta({
 
   // Consult Camera AI first whenever no explicit targetUserId was given
   if (!targetUser) {
-    const camRes = await resolveShopperFromCamera(product, deltaUnits);
+    const camRes = await resolveShopperFromCamera(product, deltaUnits, slotId);
     if (camRes.matched && camRes.user) {
       targetUser = camRes.user;
     } else if (camRes.cameraOnline && camRes.strictReject && deltaUnits > 0) {
-      // Camera AI is online but could not identify who took the item -> refuse to bill wrong customer
-      emitRealtime('scale_camera_unmatched', {
-        product_name: product?.name,
+      // Camera AI is online but rejected correlation (SKU mismatch, cross-shelf, out-of-window, or unassociated shopper)
+      const alertObj = {
+        key: alertKey,
+        slot_id: slotId || null,
+        product_name: product?.name || '',
+        detected_product: camRes.detectedProduct || null,
+        detected_slot_id: camRes.detectedSlotId || null,
         deltaUnits,
-        message: camRes.message
-      });
+        reason: camRes.reason || 'CAMERA_NO_MATCH',
+        message: camRes.message || 'Camera AI chưa xác định được khách hàng nào lấy sản phẩm',
+        updated_at: new Date().toISOString()
+      };
+      activeFusionAlerts.set(alertKey, alertObj);
+      emitRealtime('scale_camera_unmatched', alertObj);
       return {
         updated: false,
-        reason: camRes.message || 'Camera AI chưa xác định được khách hàng nào lấy sản phẩm'
+        rejectCode: alertObj.reason,
+        alert: alertObj,
+        reason: alertObj.message
       };
     }
   }
@@ -593,6 +615,15 @@ async function applyCartItemDelta({
     }
   }
 
+  if (deltaUnits > 0 && activeFusionAlerts.has(alertKey)) {
+    activeFusionAlerts.delete(alertKey);
+    emitRealtime('scale_camera_unmatched', {
+      cleared: true,
+      key: alertKey,
+      slot_id: slotId || null
+    });
+  }
+
   return { updated: true, user: targetUser, cart };
 }
 
@@ -668,7 +699,8 @@ export async function handleWeightChange(slotId, weightChange, targetUserId = nu
     unitWeight,
     deltaUnits,
     targetUserId,
-    requireActiveShopper: false
+    requireActiveShopper: false,
+    slotId: slot.slot_id
   });
 
   if (!cartResult.user) {
@@ -961,6 +993,14 @@ export async function handleAbsoluteWeightReading({
 
   if (resync && isStable) {
     slot.last_stable_weight = effectiveCartWeight;
+    if (activeFusionAlerts.has(cleanSlotId)) {
+      activeFusionAlerts.delete(cleanSlotId);
+      emitRealtime('scale_camera_unmatched', {
+        cleared: true,
+        key: cleanSlotId,
+        slot_id: cleanSlotId
+      });
+    }
   } else if (isStable) {
     const prevBaseline = Math.max(0, Number(slot.last_stable_weight) || 0);
     const settledDiff = Math.round((effectiveCartWeight - prevBaseline) * 10) / 10;
@@ -980,7 +1020,8 @@ export async function handleAbsoluteWeightReading({
           unitWeight,
           deltaUnits,
           targetUserId: userId,
-          requireActiveShopper: true
+          requireActiveShopper: true,
+          slotId: cleanSlotId
         });
       }
       if (cleanEventId) {
@@ -1030,6 +1071,7 @@ export async function handleAbsoluteWeightReading({
     deltaUnits: cartResult.updated ? deltaUnits : 0,
     cartUpdated: Boolean(cartResult.updated),
     cart: cartResult.cart || null,
+    rejectCode: cartResult.rejectCode || null,
     reason: cartResult.reason || null
   };
 }
@@ -1092,6 +1134,9 @@ export async function processPaymentWebhook(paymentPayload) {
     content,
     description,
     code,
+    gateway,
+    accountNumber,
+    referenceCode,
     transferType,
     transferAmount,
     id,
@@ -1107,6 +1152,24 @@ export async function processPaymentWebhook(paymentPayload) {
     return { success: false, ignored: true, reason: 'Bỏ qua giao dịch tiền ra (transferType=out)' };
   }
 
+  // Deduplicate SePay webhook retries using SePay's unique transaction id
+  if (id !== undefined && id !== null && String(id).trim() !== '') {
+    const cleanTxId = String(id).trim();
+    const existingDup = (store.data.orders || []).find(
+      (o) => String(o.transaction_id || '').trim() === cleanTxId
+    );
+    if (existingDup) {
+      return {
+        success: true,
+        duplicate: true,
+        directTransfer: Boolean(existingDup.is_direct_transfer),
+        order: existingDup,
+        reason: `Giao dịch #${existingDup.order_code} đã được ghi nhận trước đó`
+      };
+    }
+  }
+
+  const transferMemo = String(content || description || '').trim();
   const combinedText = [order_code, code, content, description].filter(Boolean).join(' ');
   console.log(`[Payment Webhook] Received payment: ${transferAmount} VND | text: "${combinedText}"`);
 
@@ -1159,13 +1222,63 @@ export async function processPaymentWebhook(paymentPayload) {
   }
 
   if (!cart && activeBillCarts.length > 0) {
-    cart =
+    const candidate =
       activeBillCarts.find((c) => c.status === 'Checkout_Pending') ||
       activeBillCarts[activeBillCarts.length - 1];
+    // Only auto-settle an open bill without an order code if paid amount covers it (or manual trigger with paidNum=0)
+    if (candidate && (paidNum === 0 || paidNum >= Number(candidate.total_amount))) {
+      cart = candidate;
+    }
   }
 
+  // Record ALL incoming bank transfers in Orders history even when no active bill exists!
   if (!cart) {
-    return { success: false, reason: 'Không tìm thấy hóa đơn có sản phẩm phù hợp để thanh toán' };
+    if (paidNum <= 0) {
+      return { success: false, reason: 'Không tìm thấy hóa đơn và số tiền chuyển khoản không hợp lệ' };
+    }
+    const nowIso = new Date().toISOString();
+    const cleanRef = String(referenceCode || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(-10)
+      .toUpperCase();
+    const directCode =
+      detectedCode ||
+      (cleanRef ? `CK${cleanRef}` : generateUniqueOrderCode().replace(/^TTG/, 'CK'));
+
+    const directOrder = {
+      _id: 'ord_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+      order_code: directCode,
+      user_id: null,
+      customer_name: 'Chuyển khoản trực tiếp',
+      phone_number: gateway ? `${gateway}${accountNumber ? ' · ' + accountNumber : ''}` : 'SePay',
+      rfid_card_id: '',
+      items: [],
+      total_amount: paidNum,
+      paid_amount: paidNum,
+      payment_status: 'Completed',
+      payment_method: payment_method || (gateway ? `Chuyển khoản (${gateway})` : 'Chuyển khoản trực tiếp (SePay)'),
+      transfer_content: transferMemo,
+      is_direct_transfer: true,
+      transaction_id: id !== undefined && id !== null ? String(id) : ('TXN_' + Date.now()),
+      transaction_date: transactionDate || nowIso,
+      created_at: nowIso
+    };
+
+    store.data.orders.unshift(directOrder);
+    store.saveData();
+
+    emitRealtime('orders_updated', {
+      order: directOrder,
+      directTransfer: true,
+      message: `Nhận chuyển khoản trực tiếp ${paidNum.toLocaleString('vi-VN')}đ (#${directCode})`
+    });
+
+    return {
+      success: true,
+      directTransfer: true,
+      order: directOrder,
+      reason: `Đã ghi nhận chuyển khoản không có bill (#${directCode})`
+    };
   }
 
   // Create Completed Order record
@@ -1181,8 +1294,10 @@ export async function processPaymentWebhook(paymentPayload) {
     total_amount: cart.total_amount,
     paid_amount: paidNum || cart.total_amount,
     payment_status: 'Completed',
-    payment_method: payment_method || 'VietQR / SePay',
-    transaction_id: id || ('TXN_' + Date.now()),
+    payment_method: payment_method || (gateway ? `VietQR / SePay (${gateway})` : 'VietQR / SePay'),
+    transfer_content: transferMemo,
+    is_direct_transfer: false,
+    transaction_id: id !== undefined && id !== null ? String(id) : ('TXN_' + Date.now()),
     transaction_date: transactionDate || nowIso,
     created_at: nowIso
   };

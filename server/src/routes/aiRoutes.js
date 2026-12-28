@@ -95,13 +95,37 @@ function normName(s) {
   return normalizeViName(s);
 }
 
+const VARIANT_QUALIFIERS = [
+  { key: 'zero', re: /\b(zero|khong duong|sugar\s*free|no\s*sugar)\b/ },
+  { key: 'diet', re: /\b(diet)\b/ },
+  { key: 'light', re: /\b(light|lite)\b/ }
+];
+
 function matchProductRank(aiProdName, dbProdName) {
   const a = normName(aiProdName);
   const b = normName(dbProdName);
   if (!a || !b) return 0;
   if (a === b) return 2;
-  if (b.includes(a) || a.includes(b)) return 1;
+
+  // Enforce variant parity so e.g. "Monster_Zero" NEVER matches "Monster" (and "Coca_Zero" != "Coca")
+  for (const q of VARIANT_QUALIFIERS) {
+    if (q.re.test(a) !== q.re.test(b)) {
+      return 0;
+    }
+  }
+
+  const tokensA = a.split(' ').filter(Boolean);
+  const tokensB = b.split(' ').filter(Boolean);
+  const allAInB = tokensA.every((t) => tokensB.includes(t));
+  const allBInA = tokensB.every((t) => tokensA.includes(t));
+  if (allAInB || allBInA) return 1;
   return 0;
+}
+
+export function resetAiBindings() {
+  Object.keys(customerLabels).forEach((k) => delete customerLabels[k]);
+  Object.keys(customerUserMap).forEach((k) => delete customerUserMap[k]);
+  pendingCameraEntries.length = 0;
 }
 
 /**
@@ -222,20 +246,7 @@ function mapAiCidToStoreUser(cid, liveStats) {
     if (found) return found;
   }
 
-  // 3. Fallback ONLY when unambiguous (1 shopper in store, or only 1 unassigned shopper left)
-  const inStore = customers.filter((u) => u.is_in_store);
-  if (inStore.length === 1) {
-    return inStore[0];
-  }
-
-  if (inStore.length > 1) {
-    const assignedIds = new Set(Object.values(customerUserMap));
-    const unassigned = inStore.filter((u) => !assignedIds.has(u._id));
-    if (unassigned.length === 1) {
-      return unassigned[0];
-    }
-  }
-
+  // Never fall back to charging an unassociated or track-lost person to a default in-store customer
   return null;
 }
 
@@ -261,9 +272,12 @@ function syncStoreActiveUsersToPython(force = false) {
 
 /**
  * Resolve which in-store RFID customer is near the shelf and actually grabbed/returned the product.
- * Strictly requires an RFID-authenticated shopper near the shelf / reaching or touching the item!
+ * Strictly enforces:
+ *   1. RFID-to-person association (unassociated / track-lost identities never bill a default customer)
+ *   2. SKU & shelf correlation (visual SKU or shelf mismatch rejects billing & alerts AdminPortal)
+ *   3. Matching time window T_match (stale visual evidence outside T_match is rejected)
  */
-export async function resolveShopperFromCamera(product, deltaUnits = 1) {
+export async function resolveShopperFromCamera(product, deltaUnits = 1, slotInfo = null) {
   const liveStats = await fetchPythonStatus(aiConfig.port);
   if (!liveStats || liveStats.running === false || liveStats.camera_active === false) {
     return { cameraOnline: false, matched: false, user: null, strictReject: false };
@@ -273,15 +287,35 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   await autoSyncLabelsWithStats(liveStats);
 
   const prodName = product?.name || '';
+  const slotId = typeof slotInfo === 'string'
+    ? slotInfo.trim().toUpperCase()
+    : (slotInfo?.slot_id ? String(slotInfo.slot_id).trim().toUpperCase() : null);
+  const T_MATCH_SEC = Number(process.env.VISION_T_MATCH_SEC) || 10.0;
   const nowSec = Number(liveStats.timestamp) || Date.now() / 1000;
+
+  const slotMatches = (ev) => {
+    if (!slotId || !ev?.slot_id) return true;
+    return String(ev.slot_id).trim().toUpperCase() === slotId;
+  };
+
   const activeHolds = Array.isArray(liveStats.recent_interactions) ? liveStats.recent_interactions : [];
-  const pickupEvents = (Array.isArray(liveStats.recent_pickup_events) ? liveStats.recent_pickup_events : [])
-    .filter((ev) => !ev.ts || nowSec - Number(ev.ts) <= 10.0)
+  const rawPickupEvents = Array.isArray(liveStats.recent_pickup_events) ? liveStats.recent_pickup_events : [];
+  const pickupEvents = rawPickupEvents
+    .filter((ev) => !ev.ts || nowSec - Number(ev.ts) <= T_MATCH_SEC)
+    .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+  const stalePickupEvents = rawPickupEvents
+    .filter((ev) => ev.ts && nowSec - Number(ev.ts) > T_MATCH_SEC)
     .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
 
   // Only consider customers who are actually bound to an in-store RFID shopper
   const present = (Array.isArray(liveStats.customers_present) ? liveStats.customers_present : [])
-    .filter((p) => p.customer_id && (p.enrolled_user_id || p.display_name));
+    .filter((p) =>
+      p.customer_id &&
+      p.associated !== false &&
+      p.unassociated !== true &&
+      p.track_lost !== true &&
+      (p.enrolled_user_id || p.display_name || customerUserMap[p.customer_id] || customerLabels[p.customer_id])
+    );
   const presentCids = new Set(present.map((p) => p.customer_id));
   const nearShelfPresent = present.filter((p) => p.near_shelf !== false);
 
@@ -295,21 +329,46 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   const holdPool = visibleHolds.length > 0 ? visibleHolds : (presentCids.size === 0 ? activeHolds : []);
 
   let bestHold = null;
-  let bestHoldRank = -1;
+  let bestHoldRank = 0;
   for (const h of holdPool) {
-    if (!h.customer_id) continue;
+    if (!h.customer_id || !slotMatches(h)) continue;
     const rank = matchProductRank(h.product, prodName);
     if (rank > bestHoldRank) {
       bestHoldRank = rank;
       bestHold = h;
     }
   }
-  if (bestHold && (bestHoldRank > 0 || holdPool.length === 1)) {
+  if (bestHold && bestHoldRank > 0) {
     aiCid = bestHold.customer_id;
     matchReason = 'shelf_hold';
+  } else if (holdPool.length > 0) {
+    const allContradict = holdPool.every(
+      (h) => (slotId && h.slot_id && !slotMatches(h)) || (h.product && matchProductRank(h.product, prodName) === 0)
+    );
+    if (allContradict) {
+      const first = holdPool[0];
+      const isCrossShelf = Boolean(slotId && first?.slot_id && !slotMatches(first));
+      return {
+        cameraOnline: true,
+        matched: false,
+        aiCid: first?.customer_id || null,
+        user: null,
+        strictReject: deltaUnits > 0,
+        reason: isCrossShelf ? 'SHELF_MISMATCH' : 'SKU_MISMATCH',
+        detectedProduct: first?.product || null,
+        detectedSlotId: first?.slot_id || null,
+        message: isCrossShelf
+          ? `Từ chối tính tiền: Camera ghi nhận lấy hàng tại ô ${first.slot_id} (${first.product || prodName}) nhưng cân biến thiên ở ô ${slotId} (${prodName}).`
+          : `Cảnh báo lệch sản phẩm (Camera ↔ Cân): Camera thấy "${first.product}" tại ô ${slotId || ''} (đang cấu hình "${prodName}") — đã từ chối cộng tiền.`
+      };
+    }
+    if (holdPool.length === 1 && !holdPool[0].product && slotMatches(holdPool[0])) {
+      aiCid = holdPool[0].customer_id;
+      matchReason = 'shelf_hold';
+    }
   }
 
-  // 2. Recent Shelf Camera pickup / confirmed_hold / hand-reach events within last 8s
+  // 2. Recent Shelf Camera pickup / confirmed_hold / hand-reach events within T_match
   if (!aiCid && pickupEvents.length > 0) {
     const visibleEvents = presentCids.size > 0
       ? pickupEvents.filter((e) => e.customer_id && presentCids.has(e.customer_id))
@@ -319,19 +378,78 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
       : (presentCids.size === 0 ? pickupEvents : []);
 
     const pickups = eventPool.filter((e) => e.event_type === 'pickup' || e.event_type === 'confirmed_hold');
-    const exactOrSub = pickups.find((e) => matchProductRank(e.product, prodName) > 0);
+    const exactOrSub = pickups.find((e) => slotMatches(e) && matchProductRank(e.product, prodName) > 0);
     if (exactOrSub) {
       aiCid = exactOrSub.customer_id;
       matchReason = 'shelf_pickup_exact';
-    } else if (pickups.length > 0 && nowSec - Number(pickups[0].ts || 0) <= 8.0) {
-      aiCid = pickups[0].customer_id;
-      matchReason = 'shelf_pickup_recent';
+    } else if (pickups.length > 0) {
+      const allContradict = pickups.every(
+        (e) => (slotId && e.slot_id && !slotMatches(e)) || (e.product && matchProductRank(e.product, prodName) === 0)
+      );
+      if (allContradict) {
+        const first = pickups[0];
+        const isCrossShelf = Boolean(slotId && first?.slot_id && !slotMatches(first));
+        return {
+          cameraOnline: true,
+          matched: false,
+          aiCid: first?.customer_id || null,
+          user: null,
+          strictReject: deltaUnits > 0,
+          reason: isCrossShelf ? 'SHELF_MISMATCH' : 'SKU_MISMATCH',
+          detectedProduct: first?.product || null,
+          detectedSlotId: first?.slot_id || null,
+          message: isCrossShelf
+            ? `Từ chối tính tiền: Camera ghi nhận lấy hàng tại ô ${first.slot_id} (${first.product || prodName}) nhưng cân biến thiên ở ô ${slotId} (${prodName}).`
+            : `Cảnh báo lệch sản phẩm (Camera ↔ Cân): Camera thấy "${first.product}" tại ô ${slotId || ''} (đang cấu hình "${prodName}") — đã từ chối cộng tiền.`
+        };
+      }
+      const unlabeledOk = pickups.find((e) => !e.product && slotMatches(e) && nowSec - Number(e.ts || 0) <= Math.min(8.0, T_MATCH_SEC));
+      if (unlabeledOk) {
+        aiCid = unlabeledOk.customer_id;
+        matchReason = 'shelf_pickup_recent';
+      }
     } else {
       const reaches = eventPool.filter((e) => e.event_type === 'reach' && nowSec - Number(e.ts || 0) <= 6.0);
-      if (reaches.length > 0) {
-        aiCid = reaches[0].customer_id;
+      const matchingReach = reaches.find((e) => slotMatches(e));
+      if (matchingReach) {
+        aiCid = matchingReach.customer_id;
         matchReason = 'shelf_hand_reach';
+      } else if (reaches.length > 0 && slotId) {
+        const first = reaches[0];
+        return {
+          cameraOnline: true,
+          matched: false,
+          aiCid: first?.customer_id || null,
+          user: null,
+          strictReject: deltaUnits > 0,
+          reason: 'SHELF_MISMATCH',
+          detectedSlotId: first?.slot_id || null,
+          message: `Từ chối tính tiền: Camera ghi nhận thao tác tại ô ${first.slot_id} nhưng cân biến thiên ở ô ${slotId}.`
+        };
       }
+    }
+  }
+
+  // 2.5 Reject stale visual evidence outside T_match when no fresh in-window visual action or active reaching exists
+  if (!aiCid && holdPool.length === 0 && pickupEvents.length === 0 && stalePickupEvents.length > 0) {
+    const hasActiveReachNow = nearShelfPresent.some(
+      (p) => p.reaching === true || (p.last_reach_age_s !== undefined && Number(p.last_reach_age_s) <= 4.5)
+    );
+    if (!hasActiveReachNow) {
+      const newestStale = stalePickupEvents[0];
+      const ageSec = newestStale?.ts ? Math.round((nowSec - Number(newestStale.ts)) * 10) / 10 : T_MATCH_SEC;
+      return {
+        cameraOnline: true,
+        matched: false,
+        aiCid: newestStale?.customer_id || null,
+        user: null,
+        strictReject: deltaUnits > 0,
+        reason: 'OUT_OF_WINDOW',
+        ageSec,
+        detectedProduct: newestStale?.product || null,
+        detectedSlotId: newestStale?.slot_id || null,
+        message: `Từ chối tính tiền: Sự kiện Camera cho "${newestStale?.product || prodName}" đã quá cửa sổ ghép nối T_match (${ageSec}s > ${T_MATCH_SEC}s).`
+      };
     }
   }
 
@@ -382,11 +500,12 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
     aiCid,
     user: null,
     strictReject: deltaUnits > 0,
-    reason: 'CAMERA_NO_MATCH',
-    message:
-      nearShelfPresent.length >= 2
+    reason: aiCid ? 'UNASSOCIATED_SHOPPER' : 'CAMERA_NO_MATCH',
+    message: aiCid
+      ? `Từ chối tính tiền: Người lấy "${prodName}" (${aiCid}) chưa được liên kết với phiên thẻ RFID (hoặc mất dấu theo dõi) — không tính nhầm cho khách mặc định.`
+      : nearShelfPresent.length >= 2
         ? `Có ${nearShelfPresent.length} khách đứng sát kệ khi nhấc "${prodName}" — chưa xác định rõ tay khách nào bốc nên tạm không tính nhầm.`
-        : `Phát hiện nhấc "${prodName}" trên cân nhưng chưa thấy khách đã quẹt thẻ RFID nào đang đứng gần kệ & bốc hàng.`
+        : `Phát hiện nhấc "${prodName}" trên cân nhưng chưa thấy khách đã liên kết thẻ RFID nào đang đứng gần kệ — không tính nhầm cho khách mặc định.`
   };
 }
 
@@ -522,9 +641,10 @@ async function autoSyncLabelsWithStats(liveStats) {
   }
 
   // 2. Any AI customer_id without a name yet -> bind from unassigned in-store RFID customers
-  //    ONLY auto-bind unambiguously when there is 1 unassigned customer in store (or exact matching count
-  //    of unnamed visible people vs unassigned in-store customers). When multiple people are in store
-  //    (e.g. Giang & Thắng) and only 1 walks up first, do NOT randomly assign Giang to Thắng's face!
+  //    ONLY auto-bind unambiguously when explicit association is not required and person is not flagged unassociated/track_lost
+  if (liveStats.require_explicit_association === true) {
+    return;
+  }
   const assignedUserIds = new Set(Object.values(customerUserMap));
   const openVisits = store.data.gateVisits || [];
   const inStoreUsers = (store.data.users || [])
@@ -535,14 +655,24 @@ async function autoSyncLabelsWithStats(liveStats) {
       return new Date(va) - new Date(vb);
     });
 
-  const unnamedPresent = liveStats.customers_present.filter((p) => p?.customer_id && !customerLabels[p.customer_id]);
+  const bindableUnnamed = liveStats.customers_present.filter(
+    (p) =>
+      p?.customer_id &&
+      !customerLabels[p.customer_id] &&
+      p.associated !== false &&
+      p.unassociated !== true &&
+      p.track_lost !== true
+  );
   const canAutoBind =
     inStoreUsers.length > 0 &&
-    (inStoreUsers.length === 1 || unnamedPresent.length >= inStoreUsers.length);
+    (inStoreUsers.length === 1 || bindableUnnamed.length >= inStoreUsers.length);
 
   for (const person of liveStats.customers_present) {
     const cid = person?.customer_id;
     if (!cid) continue;
+    if (person.associated === false || person.unassociated === true || person.track_lost === true) {
+      continue;
+    }
     if (!customerLabels[cid] && canAutoBind && inStoreUsers.length > 0) {
       const target = inStoreUsers.shift();
       bindCidToUser(cid, target, target.name);

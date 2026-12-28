@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings as SettingsIcon, Save, ShieldCheck, RefreshCw, Activity } from 'lucide-react';
+import { Settings as SettingsIcon, Save, ShieldCheck, RefreshCw, Activity, Trash2 } from 'lucide-react';
 import { formatVND } from '../../services/api';
 
 export default function AdminSettingsTab({
@@ -7,7 +7,8 @@ export default function AdminSettingsTab({
   setSettingsForm,
   handleSaveSettings,
   webhookLogs = [],
-  fetchWebhookLogs
+  fetchWebhookLogs,
+  handleClearWebhookLogs
 }) {
   return (
     <div className="max-w-2xl bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
@@ -155,15 +156,28 @@ export default function AdminSettingsTab({
             <Activity className="w-4 h-4 text-emerald-600" />
             Nhật ký Webhook SePay gửi về Server ({webhookLogs.length})
           </h4>
-          {fetchWebhookLogs && (
-            <button
-              type="button"
-              onClick={fetchWebhookLogs}
-              className="text-xs font-bold text-blue-600 hover:underline inline-flex items-center gap-1"
-            >
-              <RefreshCw className="w-3.5 h-3.5" /> Kiểm tra
-            </button>
-          )}
+          <div className="flex items-center gap-2.5">
+            {fetchWebhookLogs && (
+              <button
+                type="button"
+                onClick={fetchWebhookLogs}
+                className="text-xs font-bold text-blue-600 hover:underline inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Kiểm tra
+              </button>
+            )}
+            {handleClearWebhookLogs && (
+              <button
+                type="button"
+                onClick={handleClearWebhookLogs}
+                disabled={webhookLogs.length === 0}
+                className="px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-600 text-xs font-bold inline-flex items-center gap-1 transition"
+                title="Xóa toàn bộ nhật ký Webhook SePay"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Xóa
+              </button>
+            )}
+          </div>
         </div>
 
         {webhookLogs.length === 0 ? (
