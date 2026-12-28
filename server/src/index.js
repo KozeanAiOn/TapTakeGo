@@ -4,6 +4,7 @@ import { Server as SocketIOServer } from 'socket.io';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -107,12 +108,35 @@ app.use('/api/state', (req, res, next) => {
   gateRoutes(req, res, next);
 });
 
-// Health check
+function getLocalLanIps() {
+  const ifs = os.networkInterfaces();
+  const wifiIps = [];
+  const otherIps = [];
+  for (const [name, list] of Object.entries(ifs || {})) {
+    for (const info of list || []) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      const ip = String(info.address || '');
+      // Skip Tailscale CGNAT (100.64.0.0/10) and link-local (169.254.x.x)
+      if (!ip || ip.startsWith('100.') || ip.startsWith('169.254.')) continue;
+      if (/^(wlan|wi-?fi|wl)/i.test(name)) {
+        wifiIps.push(ip);
+      } else {
+        otherIps.push(ip);
+      }
+    }
+  }
+  return [...wifiIps, ...otherIps];
+}
+
+// Health check (also publishes Pi's active private LAN IPv4 so ESP32 scales/RFID auto-discover Pi on any 4G hotspot)
 app.get('/api/health', (req, res) => {
+  const lanIps = getLocalLanIps();
   res.json({
     status: 'ONLINE',
     project: 'Tap Take Go - Smart Retailing Store',
     timestamp: new Date().toISOString(),
+    lan_ip: lanIps[0] || null,
+    lan_ips: lanIps,
     mongoConnected: store.isMongoConnected,
     activeShopper: store.data.activeGate.activeShopperId
   });
