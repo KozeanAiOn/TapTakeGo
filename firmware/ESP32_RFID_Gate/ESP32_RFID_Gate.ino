@@ -1,56 +1,69 @@
 /*
  * ==============================================================================
- *  TAP TAKE GO - FIRMWARE CONG RFID RC522 KHONG DAY (WIFI + MQTT)
+ *  TAP TAKE GO - FIRMWARE CONG RFID RC522 KHONG DAY (VSPI + WIFI MQTT + HTTPS)
  * ==============================================================================
  *  - Chay doc lap tren 1 con ESP32 rieng biet, chi can cap nguon 5V (sac dien thoai
  *    hoac pin du phong) - KHONG CAN cam cap USB vao Raspberry Pi hay Laptop!
- *  - Giao tiep: WiFi + MQTT (Broker tich hop san trong Tap Take Go Server, port 1883)
- *  - Van in JSON ra USB Serial (115200 baud) de debug / du phong khi mat WiFi.
+ *  - Tu dong ket noi len Web Tap Take Go qua Wi-Fi theo 2 lop:
+ *      1) UU TIEN (Cung mang Wi-Fi voi Raspberry Pi): MQTT Broker 192.168.1.184:1883
+ *         (tu dong tim them taptakego.local qua mDNS neu IP Pi thay doi), toc do < 30ms.
+ *      2) DU PHONG (Khi mang ra ngoai / dung Wi-Fi khac / 4G): Tu dong gui truc tiep
+ *         qua HTTPS toi https://taptakego.tail9f43b5.ts.net/api/gate/scan
+ *         (chi can dien DEVICE_API_KEY trung voi muc Cai dat tren Web Admin).
+ *  - Van in JSON ra USB Serial (115200 baud) de debug / du phong khi mat Wi-Fi.
  *
- *  SO DO CAM DAY RC522 -> ESP32 (GIU NGUYEN CHAN HIEN TAI):
+ *  SO DO CAM DAY RC522 -> ESP32 (CHUAN VSPI DANG HOAT DONG):
  *   - 3.3V -> 3V3   (BAT BUOC 3V3, KHONG CAM 5V/VIN)
  *   - GND  -> GND
- *   - SDA  -> GPIO 22 (D22)
- *   - SCK  -> GPIO 19 (D19)
- *   - MOSI -> GPIO 4  (D4)
- *   - MISO -> GPIO 25 (D25)
- *   - RST  -> GPIO 21 (D21)
+ *   - SDA  -> GPIO 5  (D5 / SS)
+ *   - SCK  -> GPIO 18 (D18)
+ *   - MOSI -> GPIO 23 (D23)
+ *   - MISO -> GPIO 19 (D19)
+ *   - RST  -> GPIO 22 (D22)
  *   - IRQ  -> De trong
- *
- *  (Neu cam sang bo ESP32 moi muon dung chan VSPI chuan, chi can doi 5 dong #define
- *   ben duoi thanh: SS=5, SCK=18, MOSI=23, MISO=19, RST=22)
  * ==============================================================================
  */
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include <SPI.h>
 #include <MFRC522.h>
 
 // ==============================================================================
-// 1. CAU HINH WIFI & MQTT (CHINH SUA TAI DAY - GIONG FILE LOADCELL)
+// 1. CAU HINH WIFI, MQTT (LAN PI) & WEB HTTPS (INTERNET)
 // ==============================================================================
 const char* DEVICE_ID           = "RFID_GATE_01";
 const char* WIFI_SSID           = "Minh Hien";     // <-- Ten WiFi cua ban
 const char* WIFI_PASSWORD       = "Khongbiet";     // <-- Mat khau WiFi cua ban
 
-// IP cua Raspberry Pi (hoac May tinh) dang chay Tap Take Go Server (cong 1883)
+// IP mang LAN cua Raspberry Pi dang chay Tap Take Go Server (cong 1883)
+// (Chu y: 192.168.1.184 la IP Raspberry Pi; KHONG dung IP Laptop neu Web chay tren Pi)
 const char* MQTT_SERVER         = "192.168.1.184";
+const char* MQTT_MDNS_HOST      = "taptakego";     // Tu dong do taptakego.local neu IP Pi doi
 const int   MQTT_PORT           = 1883;
+
+// Link Web Tap Take Go cong khai (du phong tu dong khi dung Wi-Fi khac / 4G Hotspot)
+const char* WEB_SERVER_URL      = "https://taptakego.tail9f43b5.ts.net";
+// Dien giong o "Device API Key" trong Web Admin -> Cai dat neu muon quet the qua mang khac/4G.
+// (Neu dung cung Wi-Fi voi Raspberry Pi qua MQTT 192.168.1.184 thi co the de trong "")
+const char* DEVICE_API_KEY      = "";
 
 const char* MQTT_RFID_TOPIC     = "store/gate/rfid";
 const char* MQTT_STATUS_TOPIC   = "store/gate/status";
 const char* MQTT_FEEDBACK_TOPIC = "store/gate/feedback";
 
 // ==============================================================================
-// 2. CAU HINH CHAN RC522 & LED BAO TRANG THAI
+// 2. CAU HINH CHAN RC522 (VSPI) & LED BAO TRANG THAI
 // ==============================================================================
-#define SS_PIN   22
-#define SCK_PIN  19
-#define MOSI_PIN 4
-#define MISO_PIN 25
-#define RST_PIN  21
+#define SS_PIN   5
+#define SCK_PIN  18
+#define MOSI_PIN 23
+#define MISO_PIN 19
+#define RST_PIN  22
 #define LED_PIN  2   // LED xanh co san tren board ESP32 DevKit
 
 const unsigned long SCAN_COOLDOWN_MS    = 3000UL;  // 3 giay chong quet trung lap
@@ -74,8 +87,12 @@ byte chipVersion = 0;
 unsigned long lastRetryMs = 0;
 unsigned long lastMqttRetryMs = 0;
 unsigned long lastHeartbeatMs = 0;
+unsigned long lastHttpHeartbeatMs = 0;
 unsigned long lastWifiLogMs = 0;
 bool wifiWasConnected = false;
+bool mdnsStarted = false;
+int mqttFailCount = 0;
+String activeMqttHost = "";
 
 // ==============================================================================
 // 3. LED BAO HIEU NHANH (KHONG LAM TRE QUET THE)
@@ -86,6 +103,17 @@ void blinkLed(int times, int onMs = 90, int offMs = 70) {
     delay(onMs);
     digitalWrite(LED_PIN, LOW);
     if (i + 1 < times) delay(offMs);
+  }
+}
+
+void handleFeedbackMessage(const String &msg) {
+  // Nhay LED bao ket qua tu Server:
+  // - The hop le (ENTRY / EXIT / EXIT_CHECKOUT): nhay 1 lan dai
+  // - The chua dang ky (UNREGISTERED): nhay nhanh 3 lan
+  if (msg.indexOf("\"UNREGISTERED\"") >= 0 || msg.indexOf("\"unregistered\":true") >= 0 || msg.indexOf("\"ok\":false") >= 0) {
+    blinkLed(3, 60, 60);
+  } else if (msg.indexOf("\"ENTRY\"") >= 0 || msg.indexOf("\"EXIT\"") >= 0 || msg.indexOf("\"EXIT_CHECKOUT\"") >= 0 || msg.indexOf("\"ok\":true") >= 0) {
+    blinkLed(1, 220, 0);
   }
 }
 
@@ -308,26 +336,71 @@ bool initRc522() {
 }
 
 // ==============================================================================
-// 6. WIFI + MQTT (GUI THE KHONG DAY & NHAN PHAN HOI DEN LED)
+// 6. WIFI + MQTT (LAN PI) + HTTPS FALLBACK (INTERNET / 4G HOTSPOT)
 // ==============================================================================
-void publishStatus(bool isOnline = true) {
-  if (!mqttClient.connected()) return;
-  char payload[240];
+String buildStatusJson(bool isOnline, const char* transportMode) {
+  char payload[260];
   String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("0.0.0.0");
+  const char* spiMode = ready ? (useSoftSpi ? "SW_SPI" : "HW_SPI") : "DISCONNECTED";
   snprintf(
     payload,
     sizeof(payload),
-    "{\"device_id\":\"%s\",\"online\":%s,\"rfid_ready\":%s,\"mode\":\"%s\",\"version\":\"0x%02X\",\"ip\":\"%s\",\"rssi\":%ld}",
+    "{\"device_id\":\"%s\",\"online\":%s,\"rfid_ready\":%s,\"mode\":\"%s_%s\",\"version\":\"0x%02X\",\"ip\":\"%s\",\"rssi\":%ld}",
     DEVICE_ID,
     isOnline ? "true" : "false",
     ready ? "true" : "false",
-    ready ? (useSoftSpi ? "SW_SPI" : "HW_SPI") : "DISCONNECTED",
+    transportMode,
+    spiMode,
     chipVersion,
     ipStr.c_str(),
     (long)WiFi.RSSI()
   );
-  mqttClient.publish(MQTT_STATUS_TOPIC, payload);
+  return String(payload);
+}
+
+void publishStatus(bool isOnline = true) {
+  if (!mqttClient.connected()) return;
+  String payload = buildStatusJson(isOnline, "MQTT");
+  mqttClient.publish(MQTT_STATUS_TOPIC, payload.c_str());
   lastHeartbeatMs = millis();
+}
+
+bool sendHttpsPost(const String &endpointPath, const String &jsonBody, String &responseOut) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  if (!WEB_SERVER_URL || strlen(WEB_SERVER_URL) < 8) return false;
+
+  WiFiClientSecure secureClient;
+  secureClient.setInsecure();
+
+  HTTPClient http;
+  String url = String(WEB_SERVER_URL) + endpointPath;
+  if (!http.begin(secureClient, url)) {
+    return false;
+  }
+  http.setTimeout(4500);
+  http.addHeader("Content-Type", "application/json");
+  if (DEVICE_API_KEY && strlen(DEVICE_API_KEY) > 0) {
+    http.addHeader("X-Device-Key", DEVICE_API_KEY);
+  }
+
+  int code = http.POST(jsonBody);
+  if (code > 0) {
+    responseOut = http.getString();
+    Serial.printf(">> [HTTPS %s] HTTP %d -> %s\n", endpointPath.c_str(), code, responseOut.c_str());
+  } else {
+    Serial.printf("!! [HTTPS %s] Loi ket noi (%d): %s\n", endpointPath.c_str(), code, http.errorToString(code).c_str());
+  }
+  http.end();
+  return (code >= 200 && code < 500 && code != 401 && code != 403);
+}
+
+void publishHttpsHeartbeat() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!DEVICE_API_KEY || strlen(DEVICE_API_KEY) == 0) return;
+  String resp = "";
+  String payload = buildStatusJson(true, "HTTPS");
+  sendHttpsPost("/api/gate/reader-status", payload, resp);
+  lastHttpHeartbeatMs = millis();
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
@@ -337,15 +410,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     msg += (char)payload[i];
   }
   Serial.printf("<< [MQTT IN %s] %s\n", topic, msg.c_str());
-
-  // Nhay LED bao ket qua tu Server:
-  // - The hop le (ENTRY / EXIT / EXIT_CHECKOUT): nhay 1 lan dai
-  // - The chua dang ky (UNREGISTERED): nhay nhanh 3 lan
-  if (msg.indexOf("\"UNREGISTERED\"") >= 0 || msg.indexOf("\"ok\":false") >= 0) {
-    blinkLed(3, 60, 60);
-  } else if (msg.indexOf("\"ENTRY\"") >= 0 || msg.indexOf("\"EXIT\"") >= 0 || msg.indexOf("\"EXIT_CHECKOUT\"") >= 0) {
-    blinkLed(1, 220, 0);
-  }
+  handleFeedbackMessage(msg);
 }
 
 void setupWiFi() {
@@ -354,6 +419,19 @@ void setupWiFi() {
   WiFi.setSleep(false);
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+}
+
+void resolveMqttHost() {
+  activeMqttHost = String(MQTT_SERVER);
+  // Neu da thu IP tinh 2 lan khong duoc, thu do tim taptakego.local qua mDNS trong mang LAN
+  if (mqttFailCount >= 2 && mdnsStarted && MQTT_MDNS_HOST && strlen(MQTT_MDNS_HOST) > 0) {
+    IPAddress mdnsIp = MDNS.queryHost(MQTT_MDNS_HOST, 1200);
+    if (mdnsIp[0] != 0 && mdnsIp[0] != 255) {
+      activeMqttHost = mdnsIp.toString();
+      Serial.printf("[mDNS] Tim thay %s.local tai IP: %s\n", MQTT_MDNS_HOST, activeMqttHost.c_str());
+    }
+  }
+  mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
 }
 
 void ensureWiFiAndMQTT() {
@@ -373,8 +451,12 @@ void ensureWiFiAndMQTT() {
 
   if (!wifiWasConnected) {
     wifiWasConnected = true;
+    mqttFailCount = 0;
     Serial.printf("[WiFi] Da ket noi! IP ESP32 RFID: %s (RSSI: %ld dBm)\n",
                   WiFi.localIP().toString().c_str(), (long)WiFi.RSSI());
+    if (!mdnsStarted) {
+      mdnsStarted = MDNS.begin("ttg-rfid-gate");
+    }
   }
 
   if (mqttClient.connected()) {
@@ -385,21 +467,37 @@ void ensureWiFiAndMQTT() {
     return;
   }
 
-  if (now - lastMqttRetryMs < 2500UL) return;
+  // Neu LAN MQTT chua noi duoc, van giu heartbeat qua HTTPS (khi co DEVICE_API_KEY)
+  if (mqttFailCount >= 2 && (now - lastHttpHeartbeatMs >= HEARTBEAT_INTERVAL)) {
+    publishHttpsHeartbeat();
+  }
+
+  // Tang chu ky thu lai MQTT khi o mang ngoai de khong gay lag vong lap quet the
+  unsigned long retryInterval = (mqttFailCount >= 3) ? 10000UL : 3000UL;
+  if (now - lastMqttRetryMs < retryInterval) return;
   lastMqttRetryMs = now;
+
+  resolveMqttHost();
 
   String clientId = String("TTG_RFID_") + DEVICE_ID + "_" + String(random(0xffff), HEX);
   char willPayload[96];
   snprintf(willPayload, sizeof(willPayload), "{\"device_id\":\"%s\",\"online\":false}", DEVICE_ID);
 
-  Serial.printf("[MQTT] Dang ket noi Broker %s:%d ...\n", MQTT_SERVER, MQTT_PORT);
+  Serial.printf("[MQTT] Dang ket noi Broker %s:%d ...\n", activeMqttHost.c_str(), MQTT_PORT);
   if (mqttClient.connect(clientId.c_str(), MQTT_STATUS_TOPIC, 0, false, willPayload)) {
-    Serial.println("[MQTT] Da ket noi thanh cong! San sang gui the RFID khong day.");
+    mqttFailCount = 0;
+    Serial.println("[MQTT] Da ket noi thanh cong! San sang gui the RFID khong day len Web.");
     mqttClient.subscribe(MQTT_FEEDBACK_TOPIC);
     publishStatus(true);
     blinkLed(2, 70, 70);
   } else {
-    Serial.printf("[MQTT] Ket noi that bai (rc=%d). Thu lai sau 2.5s.\n", mqttClient.state());
+    mqttFailCount++;
+    Serial.printf("[MQTT] Chua noi duoc %s:%d (rc=%d). ", activeMqttHost.c_str(), MQTT_PORT, mqttClient.state());
+    if (DEVICE_API_KEY && strlen(DEVICE_API_KEY) > 0) {
+      Serial.println("Se tu dong gui the qua Web HTTPS!");
+    } else {
+      Serial.println("Kiem tra IP Raspberry Pi (192.168.1.184) cung mang Wi-Fi.");
+    }
   }
 }
 
@@ -447,19 +545,22 @@ void setup() {
   delay(800);
 
   Serial.println("\n========================================================");
-  Serial.printf("  TAP TAKE GO - ESP32 RFID GATE (WIFI + MQTT): %s\n", DEVICE_ID);
+  Serial.printf("  TAP TAKE GO - ESP32 RFID GATE (VSPI + WIFI): %s\n", DEVICE_ID);
   Serial.printf("  RC522 Pins: SDA=%d SCK=%d MOSI=%d MISO=%d RST=%d (3V3)\n",
                 SS_PIN, SCK_PIN, MOSI_PIN, MISO_PIN, RST_PIN);
+  Serial.printf("  MQTT LAN: %s:%d | Web HTTPS: %s\n", MQTT_SERVER, MQTT_PORT, WEB_SERVER_URL);
   Serial.println("========================================================");
 
   initRc522();
   lastRetryMs = millis();
 
   setupWiFi();
-  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  activeMqttHost = String(MQTT_SERVER);
+  mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setBufferSize(512);
-  espClient.setTimeout(1);
+  mqttClient.setSocketTimeout(3); // Don vi giay trong PubSubClient (tranh loi 1ms tren ESP32 Core 3.x)
+  mqttClient.setKeepAlive(20);
 }
 
 void loop() {
@@ -496,25 +597,47 @@ void loop() {
 
   if (!gotCard || !acceptUID(uid)) return;
 
-  // 4. Dong goi JSON & gui ngay qua WiFi MQTT (dong thoi in Serial du phong)
-  char payload[180];
-  snprintf(
-    payload,
-    sizeof(payload),
-    "{\"uid\":\"%s\",\"device_id\":\"%s\",\"reader_id\":\"%s\",\"event\":\"SCAN_OK\"}",
-    uid.c_str(),
-    DEVICE_ID,
-    DEVICE_ID
-  );
+  // 4. Gui ma the len Web (Uu tien 1: MQTT LAN -> Uu tien 2: HTTPS Internet -> Du phong: USB Serial)
+  String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : String("");
 
   if (mqttClient.connected()) {
-    mqttClient.publish(MQTT_RFID_TOPIC, payload);
+    char mqttPayload[200];
+    snprintf(
+      mqttPayload,
+      sizeof(mqttPayload),
+      "{\"uid\":\"%s\",\"device_id\":\"%s\",\"reader_id\":\"%s\",\"ip\":\"%s\",\"event\":\"SCAN_OK\"}",
+      uid.c_str(),
+      DEVICE_ID,
+      DEVICE_ID,
+      ipStr.c_str()
+    );
+    mqttClient.publish(MQTT_RFID_TOPIC, mqttPayload);
     Serial.print(">> [MQTT OUT] ");
-    Serial.println(payload);
+    Serial.println(mqttPayload);
     blinkLed(1, 80, 0);
-  } else {
-    // Fallback USB Serial neu WiFi/MQTT chua ket noi
-    Serial.println(payload);
-    blinkLed(2, 40, 40);
+    return;
   }
+
+  char httpPayload[240];
+  snprintf(
+    httpPayload,
+    sizeof(httpPayload),
+    "{\"uid\":\"%s\",\"device_id\":\"%s\",\"reader_id\":\"%s\",\"source\":\"WIFI_HTTP\",\"mode\":\"HTTPS\",\"ip\":\"%s\",\"event\":\"SCAN_OK\"}",
+    uid.c_str(),
+    DEVICE_ID,
+    DEVICE_ID,
+    ipStr.c_str()
+  );
+
+  if (WiFi.status() == WL_CONNECTED) {
+    String resp = "";
+    if (sendHttpsPost("/api/gate/scan", String(httpPayload), resp)) {
+      handleFeedbackMessage(resp);
+      return;
+    }
+  }
+
+  // Fallback USB Serial neu chua noi duoc mang
+  Serial.println(httpPayload);
+  blinkLed(2, 40, 40);
 }

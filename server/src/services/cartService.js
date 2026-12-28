@@ -660,7 +660,9 @@ export async function handleAbsoluteWeightReading({
     return { success: false, message: 'Giá trị trọng lượng weight không hợp lệ' };
   }
 
-  const measuredWeight = Math.max(0, Math.round(numericWeight * 10) / 10);
+  const rawRounded = Math.round(numericWeight * 10) / 10;
+  const measuredWeight = Object.is(rawRounded, -0) ? 0 : rawRounded;
+  const effectiveCartWeight = Math.max(0, measuredWeight);
   const isStable = stable === undefined ? true : Boolean(stable);
   const parsedPcs = pcs !== null && pcs !== undefined && !Number.isNaN(Number(pcs)) ? Number(pcs) : null;
   const now = new Date().toISOString();
@@ -849,9 +851,10 @@ export async function handleAbsoluteWeightReading({
   }
 
   if (resync && isStable) {
-    slot.last_stable_weight = measuredWeight;
+    slot.last_stable_weight = effectiveCartWeight;
   } else if (isStable) {
-    const settledDiff = Math.round((measuredWeight - slot.last_stable_weight) * 10) / 10;
+    const prevBaseline = Math.max(0, Number(slot.last_stable_weight) || 0);
+    const settledDiff = Math.round((effectiveCartWeight - prevBaseline) * 10) / 10;
     // Block false cart billing/refunds while a foreign wrong-weight item is on the shelf
     // and preserve last_stable_weight so taking/returning real items settles cleanly once cleared.
     if (isMismatch) {
@@ -861,7 +864,7 @@ export async function handleAbsoluteWeightReading({
     }
 
     if (deltaUnits !== 0) {
-      slot.last_stable_weight = measuredWeight;
+      slot.last_stable_weight = effectiveCartWeight;
       if (autoCart && product) {
         cartResult = await applyCartItemDelta({
           product,
@@ -892,7 +895,7 @@ export async function handleAbsoluteWeightReading({
     }
   }
 
-  const estimatedQuantity = unitWeight > 0 ? Math.round(measuredWeight / unitWeight) : 0;
+  const estimatedQuantity = unitWeight > 0 ? Math.max(0, Math.round(measuredWeight / unitWeight)) : 0;
   const enrichedSlot = { ...slot, product, estimated_quantity: estimatedQuantity };
 
   if (weightChanged || stableChanged || mismatchChanged || cartResult.updated || wasOffline) {

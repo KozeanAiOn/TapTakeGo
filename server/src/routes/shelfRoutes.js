@@ -238,7 +238,7 @@ router.get('/', (req, res) => {
   const shelvesWithProducts = store.data.shelfSlots.map((slot) => {
     const product = store.data.products.find((p) => p._id === slot.product_id) || null;
     const unitWeight = product ? product.weight_per_unit : slot.expected_unit_weight || 100;
-    const estimatedQuantity = unitWeight > 0 ? Math.round(slot.current_total_weight / unitWeight) : 0;
+    const estimatedQuantity = unitWeight > 0 ? Math.max(0, Math.round(slot.current_total_weight / unitWeight)) : 0;
 
     return {
       ...slot,
@@ -457,7 +457,7 @@ router.post('/configure-slot', requireAdmin, (req, res) => {
   store.saveData();
 
   const savedSlot = store.data.shelfSlots[slotIndex];
-  const estimatedQuantity = unitWeight > 0 ? Math.round(savedSlot.current_total_weight / unitWeight) : 0;
+  const estimatedQuantity = unitWeight > 0 ? Math.max(0, Math.round(savedSlot.current_total_weight / unitWeight)) : 0;
   const enrichedSlot = { ...savedSlot, product, estimated_quantity: estimatedQuantity };
 
   emitRealtime('shelf_updated', { slot: enrichedSlot, product });

@@ -71,8 +71,8 @@ export default function AdminRfidGateTab({
                   <Wifi className="w-3.5 h-3.5" />
                   <span>
                     {mr.rfid_ready === false
-                      ? `RFID MQTT Online · Kiểm tra dây RC522`
-                      : `RFID Wi-Fi MQTT Online${mr.ip ? ` (${mr.ip})` : ''}`}
+                      ? `RFID Wi-Fi Online · Kiểm tra dây RC522`
+                      : `${String(mr.mode || '').toUpperCase().includes('HTTPS') ? 'RFID Wi-Fi HTTPS' : 'RFID Wi-Fi MQTT'} Online${mr.ip ? ` (${mr.ip})` : ''}`}
                   </span>
                 </div>
               );

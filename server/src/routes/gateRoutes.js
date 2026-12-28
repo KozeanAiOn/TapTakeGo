@@ -1,6 +1,6 @@
 import express from 'express';
 import store from '../db/store.js';
-import { processScan, getGateState, normalizeUID, resetCooldown } from '../services/gateService.js';
+import { processScan, getGateState, normalizeUID, resetCooldown, updateRfidMqttStatus } from '../services/gateService.js';
 import { emitRealtime } from '../services/cartService.js';
 import { hashPassword, requireAdmin, requireDeviceOrAdmin } from '../utils/security.js';
 
@@ -15,10 +15,29 @@ router.post('/scan', guardHardwareDevice, async (req, res) => {
     if (!uid) {
       return res.status(400).json({ ok: false, error: 'Thiếu mã thẻ uid (VD: 4F BC 4B 41)' });
     }
+    if (req.body.device_id || req.body.reader_id || source === 'WIFI_HTTP') {
+      updateRfidMqttStatus({
+        device_id: req.body.device_id || req.body.reader_id || 'RFID_GATE_01',
+        online: true,
+        rfid_ready: true,
+        mode: req.body.mode || 'HTTPS',
+        ip: req.body.ip || ''
+      });
+    }
     const result = await processScan({ uid, source });
     return res.status(result.ok ? 200 : 400).json(result);
   } catch (err) {
     console.error('[Gate API Error]', err);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// 1b. Wireless ESP32 RFID reader heartbeat over Wi-Fi HTTPS (when outside LAN MQTT)
+router.post('/reader-status', guardHardwareDevice, (req, res) => {
+  try {
+    const status = updateRfidMqttStatus(req.body || {});
+    return res.json({ ok: true, status });
+  } catch (err) {
     return res.status(500).json({ ok: false, error: err.message });
   }
 });

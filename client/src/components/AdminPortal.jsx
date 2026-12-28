@@ -1330,8 +1330,9 @@ export default function AdminPortal() {
 
             setUsbLastLog({ slot_id: targetSlot, weight: weightVal, pcs: pcsVal, stable: isStable, factor: factorVal, error: errorVal });
 
-            // Cap nhat UI ngay lap tuc khong can cho phan hoi mang
-            const roundedWeight = Math.max(0, Math.round(weightVal * 10) / 10);
+            // Cap nhat UI ngay lap tuc khong can cho phan hoi mang (giu nguyen so am nhu man OLED)
+            const rawRounded = Math.round(weightVal * 10) / 10;
+            const roundedWeight = Object.is(rawRounded, -0) ? 0 : rawRounded;
             const nowIso = new Date().toISOString();
             setSensorReadings((prev) => ({
               ...prev,
@@ -1358,7 +1359,7 @@ export default function AdminPortal() {
                   scale_stable: isStable,
                   scale_pcs: pcsVal,
                   last_sensor_at: nowIso,
-                  estimated_quantity: unitW > 0 ? Math.round(roundedWeight / unitW) : s.estimated_quantity
+                  estimated_quantity: unitW > 0 ? Math.max(0, Math.round(roundedWeight / unitW)) : s.estimated_quantity
                 };
               })
             );
@@ -2397,7 +2398,13 @@ export default function AdminPortal() {
                                 <span className="text-[10px] text-slate-500 block font-medium">
                                   Tải trọng cân {hasLiveSensor ? (isScaleStable ? '●' : '⏳') : ''}
                                 </span>
-                                <strong className={`text-xs font-mono font-extrabold ${isMismatch ? 'text-rose-600' : 'text-blue-600'}`}>
+                                <strong className={`text-xs font-mono font-extrabold ${
+                                  isMismatch
+                                    ? 'text-rose-600'
+                                    : Number(currentWeightVal || 0) < 0
+                                      ? 'text-amber-600'
+                                      : 'text-blue-600'
+                                }`}>
                                   {displayWeight}g
                                 </strong>
                               </div>
@@ -3906,7 +3913,9 @@ export default function AdminPortal() {
                       Cân đang đo thực tế
                     </div>
                     <div className="flex items-baseline gap-2 mt-0.5">
-                      <span className="text-3xl font-mono font-black tabular-nums text-emerald-400">
+                      <span className={`text-3xl font-mono font-black tabular-nums ${
+                        live && Number(live.weight) < 0 ? 'text-amber-400' : 'text-emerald-400'
+                      }`}>
                         {live ? `${Number(live.weight).toFixed(1)} g` : '-- g'}
                       </span>
                       {live && (
