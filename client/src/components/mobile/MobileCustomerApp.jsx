@@ -13,6 +13,7 @@ import {
   PRODUCT_PLACEHOLDER_IMAGE
 } from '../../services/api';
 import BrandLogo from '../BrandLogo';
+import ChangePasswordDialog from '../ChangePasswordDialog';
 import {
   Home,
   ShoppingBag,
@@ -33,6 +34,7 @@ import {
   Sparkles,
   ShieldCheck,
   AlertCircle,
+  KeyRound,
   LogOut,
   Settings,
   X,
@@ -115,6 +117,7 @@ export default function MobileCustomerApp({
   const [paymentSuccessOrder, setPaymentSuccessOrder] = useState(null);
   const [countdown, setCountdown] = useState(5);
   const [confirmState, setConfirmState] = useState(null); // { title, description, confirmLabel, onConfirm }
+  const [showChangePasswordSheet, setShowChangePasswordSheet] = useState(false);
   const [showServerSheet, setShowServerSheet] = useState(false);
   const [serverInput, setServerInput] = useState(() => getServerUrl() || DEFAULT_REMOTE_SERVER);
   const [serverStatus, setServerStatus] = useState('');
@@ -1130,8 +1133,25 @@ export default function MobileCustomerApp({
               </div>
             )}
 
-            {/* App Settings & Logout */}
+            {/* App Settings, Change Password & Logout */}
             <div className="bg-white rounded-[24px] border border-black/[0.06] divide-y divide-black/[0.05] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowChangePasswordSheet(true)}
+                className="w-full min-h-14 px-4 flex items-center justify-between text-left active:bg-slate-50"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <KeyRound className="w-5 h-5 text-[#0071E3] shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#1D1D1F]">Đổi mật khẩu</p>
+                    <p className="text-[11px] text-[#6E6E73] truncate">
+                      Yêu cầu xác nhận mật khẩu cũ trước khi đổi
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-[#6E6E73] shrink-0" />
+              </button>
+
               {isApkApp && (
                 <button
                   type="button"
@@ -1546,6 +1566,13 @@ export default function MobileCustomerApp({
           </div>
         </form>
       </dialog>
+      {/* ===================== SHEET 5: CHANGE PASSWORD ===================== */}
+      <ChangePasswordDialog
+        isOpen={showChangePasswordSheet}
+        onClose={() => setShowChangePasswordSheet(false)}
+        onSuccess={(msg) => showToast(msg || 'Đổi mật khẩu thành công!', 'success')}
+        variant="sheet"
+      />
     </div>
   );
 }

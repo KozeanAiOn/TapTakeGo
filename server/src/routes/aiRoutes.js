@@ -721,14 +721,140 @@ function proxyAiGet(req, res, targetPath, errLabel) {
   proxyReq.end();
 }
 
-// 5. PROXY VIDEO FEED (Shelf / Primary - Admin only)
+// Zero-lag MJPEG relay: keeps ONLY the newest JPEG frame and drops stale frames under Tailscale/Wi-Fi backpressure
+function proxyMjpegStream(req, res, targetPath, errLabel) {
+  req.socket?.setNoDelay(true);
+  res.socket?.setNoDelay(true);
+
+  const proxyReq = http.request(
+    {
+      hostname: aiConfig.host,
+      port: aiConfig.port,
+      path: targetPath,
+      method: 'GET'
+    },
+    (proxyRes) => {
+      proxyRes.socket?.setNoDelay(true);
+      const statusCode = proxyRes.statusCode || 200;
+      const headers = {
+        ...proxyRes.headers,
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'Pragma': 'no-cache',
+        'Expires': '0',
+        'X-Accel-Buffering': 'no'
+      };
+      res.writeHead(statusCode, headers);
+      if (typeof res.flushHeaders === 'function') res.flushHeaders();
+
+      if (statusCode !== 200) {
+        proxyRes.pipe(res);
+        return;
+      }
+
+      const HEADER_END = Buffer.from('\r\n\r\n');
+      let acc = Buffer.alloc(0);
+      let latestFrame = null;
+      let waitingDrain = false;
+      let closed = false;
+
+      const writeFrame = (jpegBuf) => {
+        if (closed || res.writableEnded) return;
+        const header = Buffer.from(
+          `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpegBuf.length}\r\n\r\n`,
+          'ascii'
+        );
+        const packet = Buffer.concat([header, jpegBuf, Buffer.from('\r\n')]);
+        const ok = res.write(packet);
+        if (!ok) {
+          waitingDrain = true;
+          res.once('drain', () => {
+            waitingDrain = false;
+            if (closed || !latestFrame) return;
+            const next = latestFrame;
+            latestFrame = null;
+            writeFrame(next);
+          });
+        }
+      };
+
+      proxyRes.on('data', (chunk) => {
+        if (closed) return;
+        acc = acc.length === 0 ? chunk : Buffer.concat([acc, chunk]);
+
+        // Prevent runaway buffer growth if stream framing is unexpected
+        if (acc.length > 4 * 1024 * 1024) {
+          acc = Buffer.alloc(0);
+          return;
+        }
+
+        while (true) {
+          const hdrEndIdx = acc.indexOf(HEADER_END);
+          if (hdrEndIdx === -1) break;
+          const hdrText = acc.subarray(0, hdrEndIdx).toString('ascii');
+          const lenMatch = /Content-Length:\s*(\d+)/i.exec(hdrText);
+          if (!lenMatch) {
+            // Skip past malformed preamble
+            acc = acc.subarray(hdrEndIdx + 4);
+            continue;
+          }
+          const frameLen = parseInt(lenMatch[1], 10);
+          const bodyStart = hdrEndIdx + 4;
+          const bodyEnd = bodyStart + frameLen;
+          if (acc.length < bodyEnd) break; // Wait for full JPEG frame
+
+          const jpegBuf = Buffer.from(acc.subarray(bodyStart, bodyEnd));
+          const nextOffset = acc.length >= bodyEnd + 2 && acc[bodyEnd] === 0x0d && acc[bodyEnd + 1] === 0x0a
+            ? bodyEnd + 2
+            : bodyEnd;
+          acc = nextOffset < acc.length ? Buffer.from(acc.subarray(nextOffset)) : Buffer.alloc(0);
+
+          if (!waitingDrain) {
+            writeFrame(jpegBuf);
+          } else {
+            // Drop any older undelivered frame -> ALWAYS keep only the freshest live frame!
+            latestFrame = jpegBuf;
+          }
+        }
+      });
+
+      proxyRes.on('end', () => {
+        closed = true;
+        if (!res.writableEnded) res.end();
+      });
+
+      proxyRes.on('error', () => {
+        closed = true;
+        if (!res.writableEnded) res.end();
+      });
+
+      req.on('close', () => {
+        closed = true;
+        latestFrame = null;
+      });
+    }
+  );
+
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) {
+      res.status(502).json({ error: `${errLabel}: ` + err.message });
+    }
+  });
+
+  req.on('close', () => {
+    proxyReq.destroy();
+  });
+
+  proxyReq.end();
+}
+
+// 5. PROXY VIDEO FEED (Shelf / Primary - Zero-Lag Latest-Frame MJPEG Relay)
 router.get('/video_feed', requireAdminOrQueryToken, (req, res) => {
-  proxyAiGet(req, res, '/video_feed', 'Camera stream unavailable');
+  proxyMjpegStream(req, res, '/video_feed', 'Camera stream unavailable');
 });
 
-// 5b. PROXY PERSON VIDEO FEED (Dual-Cam Person Re-ID - Admin only)
+// 5b. PROXY PERSON VIDEO FEED (Dual-Cam Person Re-ID - Zero-Lag Latest-Frame MJPEG Relay)
 router.get('/video_feed_person', requireAdminOrQueryToken, (req, res) => {
-  proxyAiGet(req, res, '/video_feed_person', 'Person camera stream unavailable');
+  proxyMjpegStream(req, res, '/video_feed_person', 'Person camera stream unavailable');
 });
 
 // 6. PROXY SNAPSHOT (Shelf / Primary - Admin only)

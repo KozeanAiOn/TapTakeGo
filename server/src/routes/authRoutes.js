@@ -28,6 +28,13 @@ const registerRateLimiter = createRateLimiter({
   message: 'Quá nhiều yêu cầu đăng ký từ địa chỉ này. Vui lòng thử lại sau ít phút.'
 });
 
+const changePasswordRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyPrefix: 'auth_change_password',
+  message: 'Bạn đã thử đổi mật khẩu quá nhiều lần. Vui lòng chờ vài phút rồi thử lại.'
+});
+
 // Helper to sanitize user object (don't leak plain password in lists)
 function sanitizeUser(user) {
   if (!user) return null;
@@ -141,6 +148,73 @@ router.post('/login', loginRateLimiter, (req, res) => {
       : `Chào mừng ${user.name} trở lại!`,
     token,
     user: sanitizeUser(user)
+  });
+});
+
+// 2b. CUSTOMER / AUTHENTICATED USER SELF-SERVICE CHANGE PASSWORD
+// Requires verifying current password first AND forbids reusing the old password
+router.post('/change-password', requireAuth, changePasswordRateLimiter, (req, res) => {
+  const { current_password, new_password, confirm_password } = req.body || {};
+  const cleanCurrent = typeof current_password === 'string' ? current_password.trim() : '';
+  const cleanNew = typeof new_password === 'string' ? new_password.trim() : '';
+  const cleanConfirm = typeof confirm_password === 'string' ? confirm_password.trim() : undefined;
+
+  if (!cleanCurrent) {
+    return res.status(400).json({
+      success: false,
+      field: 'current_password',
+      message: 'Vui lòng nhập mật khẩu hiện tại trước khi đổi mật khẩu.'
+    });
+  }
+
+  if (!cleanNew || cleanNew.length < 3) {
+    return res.status(400).json({
+      success: false,
+      field: 'new_password',
+      message: 'Mật khẩu mới phải có ít nhất 3 ký tự.'
+    });
+  }
+
+  if (cleanConfirm !== undefined && cleanConfirm !== cleanNew) {
+    return res.status(400).json({
+      success: false,
+      field: 'confirm_password',
+      message: 'Mật khẩu xác nhận không khớp với mật khẩu mới.'
+    });
+  }
+
+  const user = store.data.users.find((u) => u._id === req.auth.sub);
+  if (!user) {
+    return res.status(404).json({
+      success: false,
+      message: 'Không tìm thấy tài khoản của bạn.'
+    });
+  }
+
+  if (!verifyPassword(cleanCurrent, user.password)) {
+    return res.status(401).json({
+      success: false,
+      field: 'current_password',
+      message: 'Mật khẩu cũ không chính xác. Vui lòng kiểm tra lại.'
+    });
+  }
+
+  if (cleanNew === cleanCurrent || verifyPassword(cleanNew, user.password)) {
+    return res.status(400).json({
+      success: false,
+      field: 'new_password',
+      message: 'Mật khẩu mới không được trùng với mật khẩu cũ. Vui lòng chọn mật khẩu khác.'
+    });
+  }
+
+  user.password = hashPassword(cleanNew);
+  user.password_updated_at = new Date().toISOString();
+  store.saveData();
+  emitRealtime('users_status_updated');
+
+  return res.json({
+    success: true,
+    message: 'Đổi mật khẩu thành công!'
   });
 });
 

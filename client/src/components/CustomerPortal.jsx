@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch, getAuthToken, formatVND, socket, resolveApiUrl, resolveImageUrl, getStaticVietQrUrl, PRODUCT_PLACEHOLDER_IMAGE } from '../services/api';
+import ChangePasswordDialog from './ChangePasswordDialog';
 import { 
   Smartphone, 
   ShoppingBag, 
@@ -16,6 +17,7 @@ import {
   DoorOpen,
   Sparkles,
   ShieldCheck,
+  KeyRound,
   X,
   Trash2
 } from 'lucide-react';
@@ -41,6 +43,8 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
   const [checkoutLoading, setCheckoutLoading] = useState(false);
   const [paymentSuccessOrder, setPaymentSuccessOrder] = useState(null);
   const [countdown, setCountdown] = useState(5);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [passwordNotice, setPasswordNotice] = useState('');
 
   // Audio chime for successful payment
   const playSuccessChime = () => {
@@ -372,17 +376,48 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           )}
         </div>
 
-        {onOpenAuthModal && (
-          <div className="mt-3 pt-3 border-t border-white/10 flex justify-end">
+        <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-end gap-2">
+          {currentUser && (
             <button
+              type="button"
+              onClick={() => setShowChangePassword(true)}
+              className="px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl font-medium text-xs transition inline-flex items-center gap-1.5 text-white"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#0A84FF]" /> Đổi mật khẩu
+            </button>
+          )}
+          {onOpenAuthModal && (
+            <button
+              type="button"
               onClick={onOpenAuthModal}
               className="px-3 py-1.5 bg-white/10 hover:bg-white/20 rounded-xl font-medium text-xs transition inline-flex items-center gap-1.5 text-white"
             >
               <UserPlus className="w-3.5 h-3.5" /> Đổi tài khoản
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
+
+      {passwordNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-4 px-4 py-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center justify-between gap-2 animate-fade-in"
+        >
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            {passwordNotice}
+          </span>
+          <button
+            type="button"
+            onClick={() => setPasswordNotice('')}
+            aria-label="Đóng thông báo"
+            className="text-emerald-600 hover:text-emerald-900"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="grid grid-cols-3 gap-1 mb-5 bg-[#EFEFF4] rounded-2xl p-1">
@@ -951,6 +986,15 @@ export default function CustomerPortal({ user, onOpenAuthModal }) {
           )}
         </div>
       )}
+      <ChangePasswordDialog
+        isOpen={showChangePassword}
+        onClose={() => setShowChangePassword(false)}
+        onSuccess={(msg) => {
+          setPasswordNotice(msg || 'Đổi mật khẩu thành công!');
+          setTimeout(() => setPasswordNotice(''), 4000);
+        }}
+        variant="modal"
+      />
     </div>
   );
 }

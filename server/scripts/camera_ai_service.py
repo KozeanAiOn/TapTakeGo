@@ -10,6 +10,7 @@ from socketserver import ThreadingMixIn
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -1025,7 +1026,7 @@ class ThreadedCapture:
             self._cap = None
 
 
-def open_capture(source, backend='auto', profile='auto'):
+def open_capture(source, backend='auto', profile='auto', req_w=1280, req_h=720):
     """Safe high-FPS camera capture (MSMF 30 FPS for USB cam 0; DSHOW 30/60 FPS for Iriun)."""
     live = isinstance(source, int)
     backends = {'dshow': cv2.CAP_DSHOW, 'msmf': cv2.CAP_MSMF}
@@ -1046,13 +1047,13 @@ def open_capture(source, backend='auto', profile='auto'):
             continue
         if live:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            if api == cv2.CAP_DSHOW and profile != 'iriun':
+            if profile != 'iriun':
                 try:
                     cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
                 except Exception:
                     pass
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(req_w))
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(req_h))
             # Request 60 FPS on Iriun (delivers 30 or 60 depending on phone), 30 FPS on UVC USB cams
             cap.set(cv2.CAP_PROP_FPS, 60 if profile == 'iriun' else 30)
         last_valid = None
@@ -1172,8 +1173,8 @@ def camera_inference_loop():
 
     def _new_identity_manager():
         return CustomerIdentityManager(
-            stable_seconds=0.45,
-            min_frames=3,
+            stable_seconds=0.30,
+            min_frames=2,
             max_gap=1.5,
             return_threshold=0.60,
             new_threshold=0.42,
@@ -1611,7 +1612,7 @@ def camera_inference_loop():
         last_person_seq = 0
         last_person_time = time.perf_counter()
         person_fps_history = []
-        target_w = 960
+        target_w = 640
 
         while state.running:
             if not state.camera_active:
@@ -1666,8 +1667,8 @@ def camera_inference_loop():
                 current_pprof = want_prof
                 last_person_seq = 0
                 person_fps_history.clear()
-                print(f"[AI Vision] Opening dedicated person camera source: {current_psrc} (profile={current_pprof})...", flush=True)
-                cap_person, _, _ = open_capture(current_psrc, profile=current_pprof)
+                print(f"[AI Vision] Opening dedicated person camera source: {current_psrc} (profile={current_pprof}, 640x480 low-latency)...", flush=True)
+                cap_person, _, _ = open_capture(current_psrc, profile=current_pprof, req_w=640, req_h=480)
                 if cap_person is not None:
                     with cam_coord_lock:
                         cam_owner["person"] = current_psrc
@@ -1680,7 +1681,7 @@ def camera_inference_loop():
                 encode_and_store_person_frame(placeholder_p, 0.0, (640, 480))
                 time.sleep(0.8)
                 last_person_seq = 0
-                cap_person, _, _ = open_capture(current_psrc, profile=current_pprof)
+                cap_person, _, _ = open_capture(current_psrc, profile=current_pprof, req_w=640, req_h=480)
                 if cap_person is not None:
                     with cam_coord_lock:
                         cam_owner["person"] = current_psrc
@@ -1750,7 +1751,7 @@ def camera_inference_loop():
     last_cam_seq = 0
     last_time = time.perf_counter()
     fps_history = []
-    target_w = 960
+    target_w = 854
 
     print(f"[AI Vision] Decoupled high-FPS pipeline active (device={state.device}, onnx_prod={product_is_onnx}, onnx_pose={person_is_onnx}, dual_cam={state.dual_cam})", flush=True)
 
@@ -1998,7 +1999,7 @@ def draw_person_hud(frame, fps, customer_count, device, source):
 
 
 def encode_and_store_person_frame(frame, fps, resolution):
-    ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 68])
     if ok:
         with state.lock:
             state.person_fps = round(fps, 1)
@@ -2010,7 +2011,7 @@ def encode_and_store_person_frame(frame, fps, resolution):
 
 
 def encode_and_store_frame(frame, detections, customer_present, fps, customer_count=0, customers_present=None):
-    ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 72])
     if ok:
         with state.lock:
             state.detections = detections
@@ -2038,6 +2039,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _stream_mjpeg(self, cond, counter_attr, jpeg_attr):
+        # Cap kernel send buffer to 64KB + disable Nagle so stale frames never pile up over Tailscale/Wi-Fi
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            self.connection.settimeout(3.0)
+        except Exception:
+            pass
         self.send_response(200)
         self.send_header('Access-Control-Allow-Origin', '*')
         self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
