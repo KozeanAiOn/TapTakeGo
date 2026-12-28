@@ -84,6 +84,7 @@ export default function CameraKiosk() {
     person_flip_v: false,
     customer_detected: false,
     customer_count: 0,
+    store_active_count: 0,
     customers_present: [],
     customer_labels: {},
     recent_interactions: [],
@@ -131,6 +132,7 @@ export default function CameraKiosk() {
           person_flip_v: Boolean(res.stats?.person_flip_v ?? res.config?.person_flip_v ?? false),
           customer_detected: Boolean(res.stats?.customer_detected),
           customer_count: res.stats?.customer_count || 0,
+          store_active_count: res.stats?.store_active_count ?? 0,
           customers_present: res.stats?.customers_present || [],
           customer_labels: res.stats?.customer_labels || {},
           recent_interactions: res.stats?.recent_interactions || [],
@@ -752,20 +754,31 @@ export default function CameraKiosk() {
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                {aiState.customer_detected ? `${aiState.customer_count || 1} khách trước kệ` : 'Không có khách'}
+                {aiState.customer_detected
+                  ? `${aiState.customer_count || 1} khách RFID trước kệ`
+                  : Number(aiState.store_active_count ?? 0) === 0
+                    ? 'Chờ quẹt thẻ RFID'
+                    : 'Kệ đang trống'}
               </span>
 
               {Array.isArray(aiState.customers_present) &&
                 aiState.customers_present.slice(0, 3).map((p, idx) => {
                   const label =
                     p.display_name ||
-                    (p.customer_id ? aiState.customer_labels?.[p.customer_id] || p.customer_id : 'Đang nhận diện');
+                    (p.customer_id ? aiState.customer_labels?.[p.customer_id] : null) ||
+                    'Khách RFID';
+                  const tag = p.reaching ? ' [Đang bốc]' : p.near_shelf ? ' [Gần kệ]' : '';
                   return (
                     <span
                       key={p.customer_id || idx}
-                      className="px-2 py-0.5 rounded-md bg-[#0A84FF]/15 text-sky-300 border border-[#0A84FF]/25 font-medium truncate max-w-[140px]"
+                      className={`px-2 py-0.5 rounded-md font-medium truncate max-w-[180px] border ${
+                        p.reaching
+                          ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                          : 'bg-[#0A84FF]/15 text-sky-300 border-[#0A84FF]/25'
+                      }`}
                     >
                       {label}
+                      {tag}
                     </span>
                   );
                 })}

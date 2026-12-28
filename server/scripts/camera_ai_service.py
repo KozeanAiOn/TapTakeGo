@@ -118,6 +118,10 @@ class AIState:
         self.customers_present = []
         self.customer_labels = {}
         self.customer_user_ids = {}
+        self.store_active_users = []  # Authoritative in-store RFID customers: [{"user_id", "name"}]
+        self.session_faces = {}       # Temporary SFace vectors learned after RFID entry for current visit
+        self.person_motion_state = {} # Track wrist motion per cid for grab/reach detection
+        self.person_reach_memory = {} # Recent arm-reach timestamps per cid
         self.enrolled_faces = {}
         self.face_encoder_ref = None
         self.face_infer_lock = threading.Lock()
@@ -584,6 +588,61 @@ def load_fast_yolo(pt_path, onnx_path, task, imgsz, use_cuda):
     return m, False
 
 
+def compute_shelf_proximity_and_reach(cid, box, kp, fw, fh, now_wall):
+    """Estimate whether a customer is standing near the shelf and extending/moving their arm to grab an item."""
+    x1, y1, x2, y2 = [float(v) for v in box]
+    bw = max(1.0, x2 - x1)
+    bh = max(1.0, y2 - y1)
+    height_ratio = bh / max(1.0, float(fh))
+    area_ratio = (bw * bh) / max(1.0, float(fw * fh))
+    proximity_score = round(min(1.0, 0.55 * (height_ratio / 0.65) + 0.45 * (area_ratio / 0.28)), 3)
+    near_shelf = bool(height_ratio >= 0.36 or area_ratio >= 0.095)
+
+    reaching = False
+    reach_score = 0.0
+    if kp is not None and len(kp) >= 11:
+        l_sh, r_sh = kp[5], kp[6]
+        l_wr, r_wr = kp[9], kp[10]
+        sh_w = max(25.0, abs(float(l_sh[0]) - float(r_sh[0]))) if (l_sh[2] >= 0.30 and r_sh[2] >= 0.30) else max(30.0, bw * 0.45)
+        sh_y = min(float(l_sh[1]), float(r_sh[1])) if (l_sh[2] >= 0.30 and r_sh[2] >= 0.30) else (y1 + 0.28 * bh)
+        sh_cx = 0.5 * (float(l_sh[0]) + float(r_sh[0])) if (l_sh[2] >= 0.30 and r_sh[2] >= 0.30) else (0.5 * (x1 + x2))
+
+        prev_m = state.person_motion_state.get(cid)
+        cur_wrists = {}
+        for side, wr in (("L", l_wr), ("R", r_wr)):
+            wx, wy, wc = float(wr[0]), float(wr[1]), float(wr[2])
+            if wc < 0.35:
+                continue
+            cur_wrists[side] = (wx, wy)
+            # Arm lifted toward shelf level (near or above torso/shoulder) OR extended outward past shoulder
+            lifted = wy <= (sh_y + 0.55 * sh_w)
+            extended_x = abs(wx - sh_cx) >= (0.62 * sh_w)
+            moved = False
+            move_dist = 0.0
+            if prev_m and side in prev_m.get("wrists", {}) and (now_wall - prev_m["ts"]) <= 0.6:
+                px, py = prev_m["wrists"][side]
+                move_dist = ((wx - px) ** 2 + (wy - py) ** 2) ** 0.5
+                moved = move_dist >= max(16.0, 0.14 * sh_w)
+            if near_shelf and (lifted or extended_x or moved):
+                reaching = True
+                sc = 0.45 + (0.25 if lifted else 0.0) + (0.20 if extended_x else 0.0) + min(0.25, move_dist / max(40.0, sh_w))
+                reach_score = max(reach_score, round(min(1.0, sc), 3))
+        state.person_motion_state[cid] = {"ts": now_wall, "wrists": cur_wrists}
+
+    if reaching:
+        state.person_reach_memory[cid] = {
+            "ts": now_wall,
+            "reach_score": reach_score,
+            "proximity_score": proximity_score,
+        }
+    mem = state.person_reach_memory.get(cid)
+    last_reach_age_s = round(now_wall - mem["ts"], 2) if mem else 999.0
+    if not reaching and near_shelf and last_reach_age_s <= 1.2:
+        reaching = True
+        reach_score = max(reach_score, mem.get("reach_score", 0.5) * 0.85)
+    return near_shelf, proximity_score, reaching, round(reach_score, 3), last_reach_age_s
+
+
 def run_person_recognition(
     frame,
     person_model,
@@ -603,12 +662,44 @@ def run_person_recognition(
     device,
     use_half,
 ):
-    """Run fast pose tracking + non-blocking cached Re-ID + SFace anchor on a camera frame."""
+    """RFID-gated pose tracking + Face ID / card-name binding + shelf-proximity & grab-reach detection."""
     person_boxes = []
     customer_present = False
     customer_count = 0
     customers_present = []
-    fw = max(1, frame.shape[1])
+    fh, fw = max(1, frame.shape[0]), max(1, frame.shape[1])
+    now_wall = time.time()
+
+    with state.lock:
+        store_active_users = [dict(u) for u in state.store_active_users]
+        active_store_uids = {u["user_id"]: u["name"] for u in store_active_users if u.get("user_id")}
+
+    def _safe_ts():
+        t = time.perf_counter()
+        if identity_manager is not None and t <= identity_manager.now:
+            t = identity_manager.now + 1e-4
+        return t
+
+    # RULE 1: BEFORE ANY RFID CARD TAPS IN -> DO NOT CREATE/ASSIGN ANY CUSTOMER ID (NO "Khach C001"!)
+    if not active_store_uids:
+        if identity_manager is not None:
+            identity_manager.update([], _safe_ts())
+        pred_kw = {
+            "classes": [0],
+            "conf": min(0.35, float(conf_threshold)),
+            "imgsz": pose_imgsz,
+            "device": device,
+            "verbose": False,
+        }
+        if not person_is_onnx:
+            pred_kw["quantize"] = "fp16" if use_half else None
+        p_idle = person_model.predict(frame, **pred_kw)[0]
+        if p_idle.boxes is not None and len(p_idle.boxes) > 0:
+            for box_arr in p_idle.boxes.xyxy.cpu().numpy():
+                xyxy = box_arr.astype(int)
+                if (xyxy[2] - xyxy[0]) >= 45 and (xyxy[3] - xyxy[1]) >= 75:
+                    person_boxes.append((xyxy, "Cho quet the RFID...", (150, 155, 165)))
+        return person_boxes, False, 0, []
 
     track_kwargs = {
         "persist": True,
@@ -623,12 +714,6 @@ def run_person_recognition(
     if CUSTOMER_TRACKER_CFG.is_file():
         track_kwargs["tracker"] = str(CUSTOMER_TRACKER_CFG)
 
-    def _safe_ts():
-        t = time.perf_counter()
-        if identity_manager is not None and t <= identity_manager.now:
-            t = identity_manager.now + 1e-4
-        return t
-
     p_results = person_model.track(frame, **track_kwargs)[0]
     if p_results.boxes is None or len(p_results.boxes) == 0:
         if identity_manager is not None:
@@ -642,42 +727,58 @@ def run_person_recognition(
         if p_results.boxes.id is not None
         else [None] * len(boxes_xyxy)
     )
-
-    if reid_encoder is None or identity_manager is None or p_results.boxes.id is None:
-        if identity_manager is not None:
-            identity_manager.update([], _safe_ts())
-        for box_arr, conf, tid in zip(boxes_xyxy, confs, track_ids):
-            xyxy = box_arr.astype(int)
-            label = f"Khach #{tid}" if tid else "Khach hang"
-            label += f" ({conf*100:.0f}%)"
-            person_boxes.append((xyxy, label, (255, 200, 0)))
-            customers_present.append({
-                "customer_id": f"T{tid}" if tid else None,
-                "display_name": None,
-                "status": "TRACK",
-                "confidence": round(float(conf), 2),
-                "reason": "track_only",
-                "x_norm": round(float(0.5 * (box_arr[0] + box_arr[2]) / fw), 3),
-            })
-        return person_boxes, True, len(boxes_xyxy), customers_present
-
-    now_ts = _safe_ts()
     kpts_list = (
         p_results.keypoints.data.cpu().numpy()
         if getattr(p_results, "keypoints", None) is not None and p_results.keypoints is not None
         else [None] * len(boxes_xyxy)
     )
+
+    if reid_encoder is None or identity_manager is None or p_results.boxes.id is None:
+        if identity_manager is not None:
+            identity_manager.update([], _safe_ts())
+        only_user = store_active_users[0] if len(store_active_users) == 1 else None
+        for box_arr, conf, tid, kp in zip(boxes_xyxy, confs, track_ids, kpts_list):
+            xyxy = box_arr.astype(int)
+            if only_user:
+                cid_fb = f"T{tid}" if tid else "T1"
+                near_sh, prox_sc, reach_flag, reach_sc, reach_age = compute_shelf_proximity_and_reach(
+                    cid_fb, box_arr, kp, fw, fh, now_wall
+                )
+                tag = " [DANG BOC]" if reach_flag else (" [GAN KE]" if near_sh else "")
+                label = f"{_ascii_label(only_user['name'])}{tag}"
+                person_boxes.append((xyxy, label, (0, 215, 255) if reach_flag else (60, 230, 120)))
+                customers_present.append({
+                    "customer_id": cid_fb,
+                    "enrolled_user_id": only_user["user_id"],
+                    "display_name": only_user["name"],
+                    "status": "ACTIVE",
+                    "confidence": round(float(conf), 2),
+                    "reason": "rfid_single_shopper",
+                    "near_shelf": near_sh,
+                    "proximity_score": prox_sc,
+                    "reaching": reach_flag,
+                    "reach_score": reach_sc,
+                    "last_reach_age_s": reach_age,
+                    "x_norm": round(float(0.5 * (box_arr[0] + box_arr[2]) / fw), 3),
+                })
+            else:
+                person_boxes.append((xyxy, "Chua gan ten the", (150, 155, 165)))
+        return person_boxes, len(customers_present) > 0, len(customers_present), customers_present
+
+    now_ts = _safe_ts()
     xywh_all = p_results.boxes.xywh.cpu().numpy()
 
     # Check which quality tracks need a fresh ReID / SFace extraction (submitted async -> ZERO stream stall!)
     need_async_jobs = []
     people_obs = []
+    kpts_by_track = {}
     with reid_cache_lock:
         for idx, (tid, box_arr, conf, kp) in enumerate(zip(track_ids, boxes_xyxy, confs, kpts_list)):
             bw = float(box_arr[2] - box_arr[0])
             bh = float(box_arr[3] - box_arr[1])
             quality = has_person_core(kp, bw, bh)
             tid_i = int(tid)
+            kpts_by_track[tid_i] = kp
             cached = track_feat_cache.get(tid_i)
             cached_face = track_face_cache.get(tid_i)
             fused_feat = cached[1] if cached is not None else None
@@ -740,105 +841,144 @@ def run_person_recognition(
                         d.score = best_f
 
     valid_people = 0
+    # Build combined active-store face gallery (enrolled Face ID + session faces learned after RFID entry)
     with state.lock:
-        enrolled_snapshot = {
-            uid: {"user_id": uid, "name": entry["name"], "embeddings": list(entry.get("embeddings") or [])}
-            for uid, entry in state.enrolled_faces.items()
-        }
+        # Prune stale cid bindings whose user_id already exited the store
+        for stale_cid in [k for k, v in state.customer_user_ids.items() if v not in active_store_uids]:
+            state.customer_user_ids.pop(stale_cid, None)
+            state.customer_labels.pop(stale_cid, None)
+        active_face_pool = {}
+        for uid, uname in active_store_uids.items():
+            vecs = []
+            if uid in state.enrolled_faces:
+                vecs.extend(state.enrolled_faces[uid].get("embeddings") or [])
+            if uid in state.session_faces:
+                vecs.extend(state.session_faces[uid])
+            if vecs:
+                active_face_pool[uid] = {"user_id": uid, "name": uname, "embeddings": vecs}
         cid_uid_map = dict(state.customer_user_ids)
+        labels_map.clear()
+        labels_map.update(state.customer_labels)
 
     for obs in people_obs:
         d = decisions.get(obs.track)
         xyxy = np.array(obs.box, dtype=int)
+        kp = kpts_by_track.get(obs.track)
         x_norm = round(float(0.5 * (obs.box[0] + obs.box[2]) / fw), 3)
+
+        active_cid = None
+        active_status = None
         if d and d.customer_id:
-            last_track_cid[obs.track] = d.customer_id
+            active_cid = d.customer_id
+            active_status = "ACTIVE"
+            last_track_cid[obs.track] = active_cid
+        elif d and d.status == 'HOLD' and obs.track in last_track_cid:
+            active_cid = last_track_cid[obs.track]
+            active_status = "HOLD"
+
+        if active_cid:
             if obs.face_feature is not None:
-                fvs = face_gallery.setdefault(d.customer_id, [])
+                fvs = face_gallery.setdefault(active_cid, [])
                 if len(fvs) < 12 and all(reid_cosine(obs.face_feature, v) < 0.94 for v in fvs):
                     fvs.append(obs.face_feature.copy())
-                # Persistent Face ID recognition: automatically identify enrolled customers by REAL NAME!
-                if enrolled_snapshot:
-                    fmatch = match_enrolled_face(obs.face_feature, enrolled_snapshot)
+                # Match against active in-store RFID users' faces (permanent Face ID + session visit face)
+                if active_face_pool:
+                    fmatch = match_enrolled_face(obs.face_feature, active_face_pool)
                     if fmatch is not None:
                         m_uid, m_name, _m_score = fmatch
                         with state.lock:
-                            for other_cid in [k for k, v in state.customer_user_ids.items() if k != d.customer_id and v == m_uid]:
+                            for other_cid in [k for k, v in state.customer_user_ids.items() if k != active_cid and v == m_uid]:
                                 state.customer_user_ids.pop(other_cid, None)
                                 state.customer_labels.pop(other_cid, None)
-                            state.customer_labels[d.customer_id] = m_name
-                            state.customer_user_ids[d.customer_id] = m_uid
-                        labels_map[d.customer_id] = m_name
-                        cid_uid_map[d.customer_id] = m_uid
-            if d.customer_id not in labels_map and state.pending_entry_bindings:
-                now_bind_ts = time.time()
+                            state.customer_labels[active_cid] = m_name
+                            state.customer_user_ids[active_cid] = m_uid
+                        labels_map[active_cid] = m_name
+                        cid_uid_map[active_cid] = m_uid
+
+            # Auto-bind unnamed track to RFID card name ONLY from unassigned in-store RFID customers!
+            if active_cid not in cid_uid_map:
                 with state.lock:
-                    state.pending_entry_bindings = [
-                        pb for pb in state.pending_entry_bindings
-                        if (now_bind_ts - pb.get("ts", 0)) <= 120.0
-                    ]
-                    # Only auto-pop when 1 entry is unambiguously pending (prevents slapping Giang onto Thang!)
-                    if d.customer_id not in state.customer_labels and len(state.pending_entry_bindings) == 1:
-                        pb = state.pending_entry_bindings.pop(0)
-                        state.customer_labels[d.customer_id] = pb["name"]
-                        if pb.get("user_id"):
-                            state.customer_user_ids[d.customer_id] = pb["user_id"]
-                            cid_uid_map[d.customer_id] = pb["user_id"]
-                        labels_map[d.customer_id] = pb["name"]
-            custom_name = labels_map.get(d.customer_id)
-            enrolled_uid = cid_uid_map.get(d.customer_id)
-            short_name = _ascii_label(custom_name) if custom_name else None
-            label = f"{short_name} ({obs.confidence*100:.0f}%)" if short_name else f"Khach {d.customer_id} ({obs.confidence*100:.0f}%)"
-            color = (60, 230, 120) if enrolled_uid else (255, 200, 0)
-            valid_people += 1
-            customers_present.append({
-                "customer_id": d.customer_id,
-                "enrolled_user_id": enrolled_uid,
-                "display_name": custom_name,
-                "status": "ACTIVE",
-                "confidence": round(obs.confidence, 2),
-                "reason": "face_id_matched" if enrolled_uid else (d.reason or "active"),
-                "x_norm": x_norm,
-            })
-        elif d and d.status == 'HOLD' and obs.track in last_track_cid:
-            cid_hold = last_track_cid[obs.track]
-            custom_name = labels_map.get(cid_hold)
-            enrolled_uid = cid_uid_map.get(cid_hold)
-            short_name = _ascii_label(custom_name) if custom_name else None
-            label = f"{short_name} ({obs.confidence*100:.0f}%)" if short_name else f"Khach {cid_hold} ({obs.confidence*100:.0f}%)"
-            color = (60, 230, 120) if enrolled_uid else (255, 200, 0)
-            valid_people += 1
-            customers_present.append({
-                "customer_id": cid_hold,
-                "enrolled_user_id": enrolled_uid,
-                "display_name": custom_name,
-                "status": "HOLD",
-                "confidence": round(obs.confidence, 2),
-                "reason": d.reason or "hold",
-                "x_norm": x_norm,
-            })
+                    assigned_uids = set(state.customer_user_ids.values())
+                    unassigned = [u for u in store_active_users if u["user_id"] not in assigned_uids]
+                    target_u = None
+                    if len(unassigned) == 1:
+                        target_u = unassigned[0]
+                    elif unassigned and state.pending_entry_bindings:
+                        state.pending_entry_bindings = [
+                            pb for pb in state.pending_entry_bindings
+                            if (now_wall - pb.get("ts", 0)) <= 120.0 and pb.get("user_id") in active_store_uids
+                        ]
+                        recent_pb = next(
+                            (pb for pb in reversed(state.pending_entry_bindings)
+                             if pb.get("user_id") not in assigned_uids and (now_wall - pb.get("ts", 0)) <= 60.0),
+                            None,
+                        )
+                        if recent_pb:
+                            target_u = {"user_id": recent_pb["user_id"], "name": recent_pb["name"]}
+                    if target_u:
+                        state.customer_labels[active_cid] = target_u["name"]
+                        state.customer_user_ids[active_cid] = target_u["user_id"]
+                        state.pending_entry_bindings = [
+                            pb for pb in state.pending_entry_bindings
+                            if pb.get("user_id") != target_u["user_id"]
+                        ]
+                        labels_map[active_cid] = target_u["name"]
+                        cid_uid_map[active_cid] = target_u["user_id"]
+
+            bound_uid = cid_uid_map.get(active_cid)
+            custom_name = active_store_uids.get(bound_uid) if bound_uid else labels_map.get(active_cid)
+
+            # Learn session face automatically for bound RFID shopper so they keep their name across the whole visit!
+            if bound_uid and obs.face_feature is not None:
+                with state.lock:
+                    s_vecs = state.session_faces.setdefault(bound_uid, [])
+                    if len(s_vecs) < 8 and all(reid_cosine(obs.face_feature, v) < 0.94 for v in s_vecs):
+                        s_vecs.append(obs.face_feature.copy())
+
+            if bound_uid and custom_name:
+                near_sh, prox_sc, reach_flag, reach_sc, reach_age = compute_shelf_proximity_and_reach(
+                    active_cid, obs.box, kp, fw, fh, now_wall
+                )
+                short_name = _ascii_label(custom_name)
+                if reach_flag:
+                    label = f"{short_name} [DANG BOC]"
+                    color = (0, 215, 255)
+                elif near_sh:
+                    label = f"{short_name} [GAN KE]"
+                    color = (60, 230, 120)
+                else:
+                    label = f"{short_name}"
+                    color = (255, 200, 0)
+                valid_people += 1
+                customers_present.append({
+                    "customer_id": active_cid,
+                    "enrolled_user_id": bound_uid,
+                    "display_name": custom_name,
+                    "status": active_status,
+                    "confidence": round(obs.confidence, 2),
+                    "reason": "rfid_face_verified" if bound_uid in active_face_pool else "rfid_card_bound",
+                    "near_shelf": near_sh,
+                    "proximity_score": prox_sc,
+                    "reaching": reach_flag,
+                    "reach_score": reach_sc,
+                    "last_reach_age_s": reach_age,
+                    "x_norm": x_norm,
+                })
+                person_boxes.append((xyxy, label, color))
+            else:
+                # Bystander without an unassigned RFID card -> DO NOT show "Khach C001" or allow billing!
+                person_boxes.append((xyxy, "Chua quet the RFID", (150, 155, 165)))
         elif obs.quality:
-            label = f"Dang nhan dien... ({obs.confidence*100:.0f}%)"
-            color = (0, 200, 255)
-            valid_people += 1
-            customers_present.append({
-                "customer_id": None,
-                "display_name": None,
-                "status": d.status if d else "PENDING",
-                "confidence": round(obs.confidence, 2),
-                "reason": d.reason if d else "collecting_views",
-                "x_norm": x_norm,
-            })
+            # Collecting initial 0.3s frames right after RFID tap -> never print C001
+            person_boxes.append((xyxy, "Dang xac thuc the...", (0, 200, 255)))
         else:
             bw_obs = obs.box[2] - obs.box[0]
             bh_obs = obs.box[3] - obs.box[1]
             if bw_obs >= 35 and bh_obs >= 35:
                 person_boxes.append((xyxy, "Chi thay tay / goc khuat", (180, 180, 180)))
-                customer_present = True
             continue
-        person_boxes.append((xyxy, label, color))
 
-    customer_present = customer_present or (valid_people > 0)
+    customer_present = valid_people > 0
     return person_boxes, customer_present, valid_people, customers_present
 
 
@@ -855,12 +995,23 @@ def detect_shelf_hands(
     device,
     use_half,
 ):
-    """Detect wrists/hands reaching into the shelf cam and resolve who they belong to via Cam 1's identity pool."""
-    hand_points = []  # list of (wx, wy, linked_cid, display_label)
+    """Detect wrists/hands reaching into the shelf cam and attribute strictly to bound near-shelf RFID shoppers."""
+    hand_points = []  # list of (wx, wy, linked_cid, display_label, linked_uid)
+    # Only attribute shelf hands to bound in-store RFID customers (prioritizing those near the shelf)
+    bound_cids = [
+        c for c in (customers_from_person_cam or [])
+        if c.get("customer_id") and c.get("enrolled_user_id") and c.get("display_name")
+    ]
+    if not bound_cids:
+        return hand_points
+    near_cids = [c for c in bound_cids if c.get("near_shelf")]
+    active_cids = near_cids if near_cids else bound_cids
+    active_cid_set = {c["customer_id"] for c in active_cids}
+
     fw = max(1, frame.shape[1])
     pred_kw = {
         "classes": [0],
-        "conf": max(0.28, float(conf_threshold) - 0.04),
+        "conf": max(0.26, float(conf_threshold) - 0.05),
         "imgsz": pose_imgsz,
         "device": device,
         "verbose": False,
@@ -879,50 +1030,60 @@ def detect_shelf_hands(
         if getattr(res, "keypoints", None) is not None and res.keypoints is not None
         else [None] * len(boxes_xyxy)
     )
-    active_cids = [c for c in (customers_from_person_cam or []) if c.get("customer_id")]
-    active_cid_set = {c["customer_id"] for c in active_cids}
+    mirror_mismatch = bool(state.person_mirror) != bool(state.shelf_mirror)
 
     for idx, (box_arr, kp) in enumerate(zip(boxes_xyxy, kpts_list)):
         if kp is None or len(kp) < 11:
             continue
-        # Resolve linked customer_id strictly from currently active Cam 1 pool when available
-        linked_cid = None
+        linked_entry = None
         if len(active_cids) == 1:
-            linked_cid = active_cids[0]["customer_id"]
+            linked_entry = active_cids[0]
         else:
-            bw = float(box_arr[2] - box_arr[0])
-            bh = float(box_arr[3] - box_arr[1])
-            candidate_pool = (
-                {cid: c for cid, c in identity_manager.customers.items() if cid in active_cid_set}
-                if (identity_manager is not None and active_cid_set)
-                else (identity_manager.customers if identity_manager is not None else {})
-            )
-            if candidate_pool and reid_encoder is not None and has_person_core(kp, bw, bh):
-                try:
-                    rv = reid_encoder(frame, xywh[idx:idx+1])[0]
-                    fused = extract_fused_appearance(frame, box_arr, rv, keypoints=kp)
-                    if fused is not None:
-                        scored = sorted((c.score(fused), cid) for cid, c in candidate_pool.items())
-                        min_score = 0.52 if active_cid_set else 0.58
-                        if scored and scored[-1][0] >= min_score:
-                            linked_cid = scored[-1][1]
-                except Exception:
-                    pass
+            # 1) If exactly ONE near-shelf shopper is actively reaching their arm on Person Cam -> attribute to them!
+            reachers = [c for c in active_cids if c.get("reaching") or float(c.get("last_reach_age_s", 99)) <= 2.5]
+            if len(reachers) == 1:
+                linked_entry = reachers[0]
 
-            if linked_cid is None and active_cids:
+            # 2) Try Re-ID appearance match if upper torso is visible in Shelf Cam
+            if linked_entry is None:
+                bw = float(box_arr[2] - box_arr[0])
+                bh = float(box_arr[3] - box_arr[1])
+                candidate_pool = (
+                    {cid: c for cid, c in identity_manager.customers.items() if cid in active_cid_set}
+                    if (identity_manager is not None and active_cid_set)
+                    else {}
+                )
+                if candidate_pool and reid_encoder is not None and has_person_core(kp, bw, bh):
+                    try:
+                        rv = reid_encoder(frame, xywh[idx:idx+1])[0]
+                        fused = extract_fused_appearance(frame, box_arr, rv, keypoints=kp)
+                        if fused is not None:
+                            scored = sorted((c.score(fused), cid) for cid, c in candidate_pool.items())
+                            if scored and scored[-1][0] >= 0.54:
+                                linked_entry = next((c for c in active_cids if c["customer_id"] == scored[-1][1]), None)
+                    except Exception:
+                        pass
+
+            # 3) Mirror-corrected horizontal alignment + proximity tie-breaker
+            if linked_entry is None and active_cids:
                 bx_norm = float(0.5 * (box_arr[0] + box_arr[2]) / fw)
-                best_c = min(active_cids, key=lambda c: abs(c.get("x_norm", 0.5) - bx_norm))
-                linked_cid = best_c["customer_id"]
+                def _align_cost(c):
+                    px = float(c.get("x_norm", 0.5))
+                    if mirror_mismatch:
+                        px = 1.0 - px
+                    return abs(px - bx_norm) - 0.15 * float(c.get("reach_score", 0.0)) - 0.10 * float(c.get("proximity_score", 0.0))
+                linked_entry = min(active_cids, key=_align_cost)
 
-        custom_name = labels_map.get(linked_cid) if linked_cid else None
-        short_name = _ascii_label(custom_name) if custom_name else None
-        disp = short_name if short_name else (f"Khach {linked_cid}" if linked_cid else "Tay khach")
+        if not linked_entry:
+            continue
+        linked_cid = linked_entry["customer_id"]
+        custom_name = linked_entry.get("display_name") or labels_map.get(linked_cid)
+        disp = _ascii_label(custom_name) if custom_name else "Tay khach"
 
         fh = max(1, frame.shape[0])
         for k_idx in (9, 10):  # Left & right wrists
             wx, wy, wc = float(kp[k_idx][0]), float(kp[k_idx][1]), float(kp[k_idx][2])
-            # Require stronger wrist keypoint confidence & keep away from clipped edge phantoms
-            if wc >= 0.55 and 8 <= wx <= (fw - 8) and 8 <= wy <= (fh - 8):
+            if wc >= 0.48 and 6 <= wx <= (fw - 6) and 6 <= wy <= (fh - 6):
                 hand_points.append((int(wx), int(wy), linked_cid, disp))
     return hand_points
 
@@ -1498,6 +1659,9 @@ def camera_inference_loop():
             state.customer_detected = False
             state.customer_labels.clear()
             state.customer_user_ids.clear()
+            state.session_faces.clear()
+            state.person_motion_state.clear()
+            state.person_reach_memory.clear()
             state.pending_entry_bindings.clear()
             state.reset_customers_requested = False
         print("[AI Vision] Reset customer IDs, face gallery, and interaction log.", flush=True)
@@ -1592,6 +1756,10 @@ def camera_inference_loop():
                     ai_shared["customer_present"] = c_pres
                     ai_shared["customer_count"] = c_cnt
                     ai_shared["customers_present"] = c_list
+                with state.lock:
+                    state.customer_detected = bool(c_pres)
+                    state.customer_count = int(c_cnt)
+                    state.customers_present = list(c_list)
                 now_t = time.perf_counter()
                 dt = now_t - last_t
                 last_t = now_t
@@ -2175,12 +2343,18 @@ def camera_inference_loop():
         cv2.rectangle(frame, (rx1, ry1), (rx2, ry2), (255, 140, 0), 1, cv2.LINE_AA)
         cv2.putText(frame, "VUNG KE HANG (SHELF ROI)", (rx1 + 5, ry1 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 140, 0), 1)
         if is_dual:
-            active_names = [
-                _ascii_label(c['display_name']) if c.get("display_name") else f"Khach {c['customer_id']}"
-                for c in customers_present if c.get("customer_id")
-            ]
+            active_names = []
+            for c in customers_present:
+                if c.get("customer_id") and c.get("display_name"):
+                    tag = " [BOC]" if c.get("reaching") else (" [GAN KE]" if c.get("near_shelf") else "")
+                    active_names.append(f"{_ascii_label(c['display_name'])}{tag}")
             if active_names:
-                draw_badge(frame, "Lien ket Cam Nguoi: " + ", ".join(active_names), 10, fh - 12, (35, 160, 80), (255, 255, 255))
+                draw_badge(frame, "Khach RFID: " + ", ".join(active_names), 10, fh - 12, (35, 160, 80), (255, 255, 255))
+            else:
+                with state.lock:
+                    has_rfid = len(state.store_active_users) > 0
+                if not has_rfid:
+                    draw_badge(frame, "Cho quet the RFID vao cua hang...", 10, fh - 12, (70, 75, 85), (220, 225, 235))
 
         # Accurate sliding-window FPS calculation
         now = time.perf_counter()
@@ -2389,6 +2563,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "customers_present": state.customers_present,
                     "customer_labels": state.customer_labels,
                     "customer_user_ids": state.customer_user_ids,
+                    "store_active_count": len(state.store_active_users),
                     "enrolled_face_count": len(state.enrolled_faces),
                     "recent_interactions": state.recent_interactions,
                     "recent_pickup_events": state.recent_pickup_events,
@@ -2549,33 +2724,59 @@ class RequestHandler(BaseHTTPRequestHandler):
                         threading.Thread(target=save_enrolled_faces, daemon=True).start()
                     if data.get('reset_customers'):
                         state.reset_customers_requested = True
+                    if isinstance(data.get('sync_store_users'), list):
+                        clean_users = []
+                        for item in data['sync_store_users']:
+                            if isinstance(item, dict) and item.get('user_id') and item.get('name'):
+                                clean_users.append({
+                                    "user_id": str(item['user_id']).strip(),
+                                    "name": str(item['name']).strip(),
+                                })
+                        was_non_empty = len(state.store_active_users) > 0
+                        state.store_active_users = clean_users
+                        valid_uids = {u["user_id"] for u in clean_users}
+                        for uid_k in [k for k in list(state.session_faces.keys()) if k not in valid_uids]:
+                            state.session_faces.pop(uid_k, None)
+                        for cid_k in [k for k, v in list(state.customer_user_ids.items()) if v not in valid_uids]:
+                            state.customer_user_ids.pop(cid_k, None)
+                            state.customer_labels.pop(cid_k, None)
+                        if was_non_empty and len(clean_users) == 0:
+                            state.reset_customers_requested = True
                     if isinstance(data.get('bind_customer_entry'), dict):
                         entry_info = data['bind_customer_entry']
                         ename = str(entry_info.get('name') or '').strip()
                         euid = str(entry_info.get('user_id') or '').strip()
-                        if ename:
-                            already_cid = next((c for c, lbl in state.customer_labels.items() if lbl == ename), None)
+                        if ename and euid:
+                            if not any(u.get("user_id") == euid for u in state.store_active_users):
+                                state.store_active_users.append({"user_id": euid, "name": ename})
+                            already_cid = next((c for c, uid_v in state.customer_user_ids.items() if uid_v == euid), None)
                             if not already_cid:
-                                unlabeled = [
-                                    c.get("customer_id") for c in state.customers_present
-                                    if c.get("customer_id") and c.get("customer_id") not in state.customer_labels
+                                state.pending_entry_bindings = [
+                                    pb for pb in state.pending_entry_bindings if pb.get("user_id") != euid
                                 ]
-                                if len(unlabeled) == 1:
-                                    state.customer_labels[unlabeled[0]] = ename
-                                else:
-                                    state.pending_entry_bindings = [
-                                        pb for pb in state.pending_entry_bindings if pb.get("name") != ename
-                                    ]
-                                    state.pending_entry_bindings.append({"user_id": euid, "name": ename, "ts": time.time()})
+                                state.pending_entry_bindings.append({"user_id": euid, "name": ename, "ts": time.time()})
                     if isinstance(data.get('unbind_customer_exit'), dict):
                         exit_info = data['unbind_customer_exit']
                         ex_name = str(exit_info.get('name') or '').strip()
-                        if ex_name:
+                        ex_uid = str(exit_info.get('user_id') or '').strip()
+                        if ex_uid:
+                            state.store_active_users = [
+                                u for u in state.store_active_users if u.get("user_id") != ex_uid
+                            ]
+                            state.session_faces.pop(ex_uid, None)
+                            for cid_k in [k for k, v in list(state.customer_user_ids.items()) if v == ex_uid]:
+                                state.customer_user_ids.pop(cid_k, None)
+                                state.customer_labels.pop(cid_k, None)
+                        if ex_name or ex_uid:
                             state.pending_entry_bindings = [
-                                pb for pb in state.pending_entry_bindings if pb.get("name") != ex_name
+                                pb for pb in state.pending_entry_bindings
+                                if pb.get("name") != ex_name and pb.get("user_id") != ex_uid
                             ]
                         for ex_cid in (exit_info.get('customer_ids') or []):
                             state.customer_labels.pop(str(ex_cid), None)
+                            state.customer_user_ids.pop(str(ex_cid), None)
+                        if len(state.store_active_users) == 0:
+                            state.reset_customers_requested = True
                 self.send_json_response(200, {"success": True, "message": "Updated settings"})
             except Exception as e:
                 self.send_json_response(400, {"success": False, "error": str(e)})

@@ -239,9 +239,29 @@ function mapAiCidToStoreUser(cid, liveStats) {
   return null;
 }
 
+function buildStoreActiveUsersPayload() {
+  const openVisits = store.data.gateVisits || [];
+  return (store.data.users || [])
+    .filter((u) => u.role !== 'admin' && u.is_in_store === true)
+    .sort((a, b) => {
+      const va = openVisits.find((v) => v.customerId === a._id && !v.exitAt)?.entryAt || a.created_at || '';
+      const vb = openVisits.find((v) => v.customerId === b._id && !v.exitAt)?.entryAt || b.created_at || '';
+      return new Date(va) - new Date(vb);
+    })
+    .map((u) => ({ user_id: u._id, name: u.name }));
+}
+
+let lastStoreUsersSyncMs = 0;
+function syncStoreActiveUsersToPython(force = false) {
+  const now = Date.now();
+  if (!force && now - lastStoreUsersSyncMs < 3000) return;
+  lastStoreUsersSyncMs = now;
+  forwardControl({ sync_store_users: buildStoreActiveUsersPayload() }).catch(() => {});
+}
+
 /**
- * Resolve which in-store customer picked up / returned a product by querying live Camera AI telemetry.
- * Ensures Person A taking an item is never billed to Person B when Camera AI is running.
+ * Resolve which in-store RFID customer is near the shelf and actually grabbed/returned the product.
+ * Strictly requires an RFID-authenticated shopper near the shelf / reaching or touching the item!
  */
 export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   const liveStats = await fetchPythonStatus(aiConfig.port);
@@ -249,7 +269,7 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
     return { cameraOnline: false, matched: false, user: null, strictReject: false };
   }
 
-  // Always sync camera labels & bindings before resolving shopper
+  // Always sync RFID store users & camera labels before resolving shopper
   await autoSyncLabelsWithStats(liveStats);
 
   const prodName = product?.name || '';
@@ -258,13 +278,17 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   const pickupEvents = (Array.isArray(liveStats.recent_pickup_events) ? liveStats.recent_pickup_events : [])
     .filter((ev) => !ev.ts || nowSec - Number(ev.ts) <= 10.0)
     .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
+
+  // Only consider customers who are actually bound to an in-store RFID shopper
   const present = (Array.isArray(liveStats.customers_present) ? liveStats.customers_present : [])
-    .filter((p) => p.customer_id);
+    .filter((p) => p.customer_id && (p.enrolled_user_id || p.display_name));
   const presentCids = new Set(present.map((p) => p.customer_id));
+  const nearShelfPresent = present.filter((p) => p.near_shelf !== false);
 
   let aiCid = null;
+  let matchReason = '';
 
-  // 1. Live active physical holds ("Có cầm") — strongly prioritize customers currently visible before shelf
+  // 1. Live active physical holds ("Có cầm") on Shelf Camera from visible RFID shoppers
   const visibleHolds = presentCids.size > 0
     ? activeHolds.filter((h) => h.customer_id && presentCids.has(h.customer_id))
     : activeHolds;
@@ -282,9 +306,10 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
   }
   if (bestHold && (bestHoldRank > 0 || holdPool.length === 1)) {
     aiCid = bestHold.customer_id;
+    matchReason = 'shelf_hold';
   }
 
-  // 2. Recent pickup / confirmed_hold events within last 10s — prioritize customers actually seen by camera right now
+  // 2. Recent Shelf Camera pickup / confirmed_hold / hand-reach events within last 8s
   if (!aiCid && pickupEvents.length > 0) {
     const visibleEvents = presentCids.size > 0
       ? pickupEvents.filter((e) => e.customer_id && presentCids.has(e.customer_id))
@@ -297,24 +322,57 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
     const exactOrSub = pickups.find((e) => matchProductRank(e.product, prodName) > 0);
     if (exactOrSub) {
       aiCid = exactOrSub.customer_id;
+      matchReason = 'shelf_pickup_exact';
     } else if (pickups.length > 0 && nowSec - Number(pickups[0].ts || 0) <= 8.0) {
       aiCid = pickups[0].customer_id;
+      matchReason = 'shelf_pickup_recent';
     } else {
       const reaches = eventPool.filter((e) => e.event_type === 'reach' && nowSec - Number(e.ts || 0) <= 6.0);
       if (reaches.length > 0) {
         aiCid = reaches[0].customer_id;
+        matchReason = 'shelf_hand_reach';
       }
     }
   }
 
-  // 3. Single recognized customer standing alone before the shelf (e.g. only Thắng visible while Giang is absent)
-  if (!aiCid && present.length === 1) {
-    aiCid = present[0].customer_id;
+  // 3. Person Camera: who is NEAR THE SHELF and actively REACHING / GRABBING (arm motion within last 4.5s)?
+  if (!aiCid && nearShelfPresent.length > 0) {
+    const recentReachers = nearShelfPresent
+      .filter((p) => p.reaching === true || (p.last_reach_age_s !== undefined && Number(p.last_reach_age_s) <= 4.5))
+      .sort((a, b) => {
+        const ra = a.reaching ? 1 : 0;
+        const rb = b.reaching ? 1 : 0;
+        if (ra !== rb) return rb - ra;
+        const ageDiff = (Number(a.last_reach_age_s) || 99) - (Number(b.last_reach_age_s) || 99);
+        if (Math.abs(ageDiff) > 0.6) return ageDiff;
+        return (Number(b.reach_score) || 0) - (Number(a.reach_score) || 0);
+      });
+    if (recentReachers.length === 1) {
+      aiCid = recentReachers[0].customer_id;
+      matchReason = 'person_near_shelf_reach';
+    } else if (recentReachers.length > 1) {
+      const first = recentReachers[0];
+      const second = recentReachers[1];
+      const clearLead =
+        (first.reaching && !second.reaching) ||
+        ((Number(second.last_reach_age_s) || 99) - (Number(first.last_reach_age_s) || 99) >= 0.8) ||
+        ((Number(first.reach_score) || 0) - (Number(second.reach_score) || 0) >= 0.15);
+      if (clearLead) {
+        aiCid = first.customer_id;
+        matchReason = 'person_primary_reacher';
+      }
+    }
+  }
+
+  // 4. Single bound RFID shopper standing NEAR THE SHELF alone (nobody else near the shelf)
+  if (!aiCid && nearShelfPresent.length === 1) {
+    aiCid = nearShelfPresent[0].customer_id;
+    matchReason = 'single_near_shelf_shopper';
   }
 
   const user = aiCid ? mapAiCidToStoreUser(aiCid, liveStats) : null;
-  if (user) {
-    console.log(`[Scale+Camera] Xác định ${aiCid} -> ${user.name} cho món "${prodName}" (delta=${deltaUnits})`);
+  if (user && user.is_in_store) {
+    console.log(`[Scale+Camera] Xác định ${aiCid} -> ${user.name} (${matchReason}) cho món "${prodName}" (delta=${deltaUnits})`);
     return { cameraOnline: true, matched: true, aiCid, user, strictReject: false };
   }
 
@@ -325,7 +383,10 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
     user: null,
     strictReject: deltaUnits > 0,
     reason: 'CAMERA_NO_MATCH',
-    message: `Cân phát hiện nhấc "${prodName}" nhưng Camera AI chưa xác định được khách hàng nào lấy.`
+    message:
+      nearShelfPresent.length >= 2
+        ? `Có ${nearShelfPresent.length} khách đứng sát kệ khi nhấc "${prodName}" — chưa xác định rõ tay khách nào bốc nên tạm không tính nhầm.`
+        : `Phát hiện nhấc "${prodName}" trên cân nhưng chưa thấy khách đã quẹt thẻ RFID nào đang đứng gần kệ & bốc hàng.`
   };
 }
 
@@ -345,19 +406,28 @@ export async function syncCustomerEntryToCamera(user) {
     ts: now
   });
 
+  // Always sync full active RFID store user list so Camera AI unlocks tracking cleanly
+  const activeUsers = buildStoreActiveUsersPayload();
+
   // If already bound to a C0xx ID, ensure label matches current name
   for (const [cid, uid] of Object.entries(customerUserMap)) {
     if (uid === user._id) {
       customerLabels[cid] = user.name;
       persistAiState();
-      forwardControl({ customer_id: cid, customer_name: user.name }).catch(() => {});
+      forwardControl({
+        sync_store_users: activeUsers,
+        customer_id: cid,
+        customer_name: user.name,
+        user_id: user._id
+      }).catch(() => {});
       return;
     }
   }
 
   persistAiState();
-  // Try immediate push to Python Camera AI
+  // Push active RFID users + immediate entry binding to Python Camera AI
   forwardControl({
+    sync_store_users: activeUsers,
     bind_customer_entry: { user_id: user._id, name: user.name }
   }).catch(() => {});
 }
@@ -378,6 +448,7 @@ export async function syncCustomerExitToCamera(user) {
   }
   persistAiState();
   forwardControl({
+    sync_store_users: buildStoreActiveUsersPayload(),
     unbind_customer_exit: { user_id: user._id, name: user.name, customer_ids: removedCids }
   }).catch(() => {});
 }
@@ -412,10 +483,14 @@ async function autoSyncLabelsWithStats(liveStats) {
   const pyLabels = liveStats.customer_labels || {};
   const pyUserIds = liveStats.customer_user_ids || {};
 
-  // Keep Python's persistent Face ID gallery synced with Raspberry Pi's database
+  // Keep Python's persistent Face ID gallery AND active RFID shopper list synced with Raspberry Pi's database
   const dbFaceCount = Object.keys(buildEnrolledFacesPayload()).length;
   if (dbFaceCount > 0 && Number(liveStats.enrolled_face_count || 0) !== dbFaceCount) {
     syncEnrolledFacesToPython(false);
+  }
+  const dbActiveUsers = buildStoreActiveUsersPayload();
+  if (Number(liveStats.store_active_count ?? -1) !== dbActiveUsers.length) {
+    syncStoreActiveUsersToPython(false);
   }
 
   // 1. Absorb Face ID verified user_ids & labels from Python into Node's customerUserMap
@@ -517,6 +592,8 @@ router.get('/status', async (req, res) => {
       person_source: aiConfig.person_source,
       customer_detected: false,
       customer_count: 0,
+      store_active_count: buildStoreActiveUsersPayload().length,
+      enrolled_face_count: Object.keys(buildEnrolledFacesPayload()).length,
       customers_present: [],
       customer_labels: customerLabels,
       recent_interactions: [],
@@ -559,6 +636,7 @@ router.post('/remote-host', guardHardwareDevice, async (req, res) => {
   const liveStats = await fetchPythonStatus(aiConfig.port, aiConfig.host);
   if (liveStats) {
     syncEnrolledFacesToPython(true);
+    syncStoreActiveUsersToPython(true);
   }
   console.log(`[AI Vision] Configured AI service target -> http://${aiConfig.host}:${aiConfig.port} (online=${Boolean(liveStats)})`);
   res.json({
@@ -588,7 +666,9 @@ router.post('/start', requireAdmin, async (req, res) => {
         model_mode: aiConfig.mode,
         conf: aiConfig.conf,
         dual_cam: aiConfig.dual_cam,
-        person_source: aiConfig.person_source
+        person_source: aiConfig.person_source,
+        sync_store_users: buildStoreActiveUsersPayload(),
+        sync_enrolled_faces: buildEnrolledFacesPayload()
       });
     } catch {}
     const wasPaused = existingStats.running === false || existingStats.camera_active === false;
@@ -667,8 +747,12 @@ router.post('/start', requireAdmin, async (req, res) => {
       }
     }
 
-    if (ready && Object.keys(customerLabels).length > 0) {
-      forwardControl({ customer_labels: customerLabels }).catch(() => {});
+    if (ready) {
+      forwardControl({
+        customer_labels: customerLabels,
+        sync_store_users: buildStoreActiveUsersPayload(),
+        sync_enrolled_faces: buildEnrolledFacesPayload()
+      }).catch(() => {});
     }
 
     res.json({
