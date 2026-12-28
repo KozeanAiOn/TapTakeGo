@@ -13,11 +13,19 @@ export function getAuthToken() {
   );
 }
 
+export function isStandalonePwa() {
+  if (typeof window === 'undefined') return false;
+  return Boolean(
+    window.navigator?.standalone === true ||
+      window.matchMedia?.('(display-mode: standalone)')?.matches === true
+  );
+}
+
 export function setAuthToken(token) {
   if (typeof window === 'undefined') return;
   if (token) {
     sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    if (isNativeApp()) {
+    if (isNativeApp() || isStandalonePwa()) {
       localStorage.setItem(TOKEN_STORAGE_KEY, token);
     }
   } else {

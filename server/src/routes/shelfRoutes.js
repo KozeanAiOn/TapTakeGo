@@ -5,6 +5,7 @@ import {
   emitRealtime,
   handleAbsoluteWeightReading,
   getLatestSensorReadings,
+  getActiveMismatchAlerts,
   reportDeviceHealth,
   getSystemHealth
 } from '../services/cartService.js';
@@ -23,6 +24,8 @@ async function handleSensorReadingRequest(req, res) {
     stable,
     factor,
     unit_weight,
+    error: sensorError,
+    diff_pct,
     user_id,
     auto_cart,
     event_id,
@@ -48,6 +51,8 @@ async function handleSensorReadingRequest(req, res) {
     stable,
     factor,
     unitWeight: unit_weight,
+    sensorError: sensorError || null,
+    diffPct: diff_pct ?? null,
     userId: user_id || null,
     autoCart: auto_cart !== false,
     eventId: eventId ?? event_id ?? null,
@@ -246,6 +251,7 @@ router.get('/', (req, res) => {
     success: true, 
     data: shelvesWithProducts,
     sensorReadings: getLatestSensorReadings(),
+    mismatchAlerts: getActiveMismatchAlerts(),
     physicalShelves: store.data.physicalShelves || [
       {
         id: 'SHELF_01',

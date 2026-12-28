@@ -44,9 +44,16 @@ export default function App() {
     (window.location.pathname.toLowerCase().startsWith('/camera') ||
       new URLSearchParams(window.location.search).get('view') === 'camera');
 
+  const isStandalonePwa =
+    typeof window !== 'undefined' &&
+    (window.navigator?.standalone === true ||
+      window.matchMedia?.('(display-mode: standalone)')?.matches === true);
+
   const isApkCustomerApp =
     typeof window !== 'undefined' &&
     (isNativeApp() || new URLSearchParams(window.location.search).get('app') === 'customer');
+
+  const persistMobileLogin = isApkCustomerApp || isStandalonePwa;
 
   const [currentUser, setCurrentUser] = useState(() => {
     try {
@@ -55,7 +62,7 @@ export default function App() {
         localStorage.removeItem('ttg_user');
         return null;
       }
-      const saved = sessionStorage.getItem('ttg_user') || (isApkCustomerApp ? localStorage.getItem('ttg_user') : null);
+      const saved = sessionStorage.getItem('ttg_user') || (persistMobileLogin ? localStorage.getItem('ttg_user') : null);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (isApkCustomerApp && parsed?.role === 'admin') return null;
@@ -74,7 +81,9 @@ export default function App() {
 
   const [currentView, setCurrentView] = useState(() => {
     try {
-      const saved = sessionStorage.getItem('ttg_user');
+      const saved =
+        sessionStorage.getItem('ttg_user') ||
+        (persistMobileLogin ? localStorage.getItem('ttg_user') : null);
       if (saved) {
         const u = JSON.parse(saved);
         return u.role === 'admin' ? 'admin' : 'customer';
@@ -162,7 +171,7 @@ export default function App() {
       setTimeout(() => {
         setCurrentUser(res.user);
         sessionStorage.setItem('ttg_user', JSON.stringify(res.user));
-        if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(res.user));
+        if (persistMobileLogin) localStorage.setItem('ttg_user', JSON.stringify(res.user));
         setCurrentView(res.user.role === 'admin' ? 'admin' : 'customer');
       }, 300);
     } catch (err) {
@@ -178,7 +187,7 @@ export default function App() {
     setAuthSuccess('');
     setCurrentUser(user);
     sessionStorage.setItem('ttg_user', JSON.stringify(user));
-    if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(user));
+    if (persistMobileLogin) localStorage.setItem('ttg_user', JSON.stringify(user));
     setCurrentView(user.role === 'admin' ? 'admin' : 'customer');
   };
 
@@ -526,7 +535,7 @@ export default function App() {
             setAuthSuccess(msg || 'Tạo tài khoản và liên kết thẻ RFID thành công!');
             setCurrentUser(user);
             sessionStorage.setItem('ttg_user', JSON.stringify(user));
-            if (isApkCustomerApp) localStorage.setItem('ttg_user', JSON.stringify(user));
+            if (persistMobileLogin) localStorage.setItem('ttg_user', JSON.stringify(user));
             setCurrentView('customer');
           }}
           endpoint="/auth/register"

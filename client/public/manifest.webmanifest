@@ -1,0 +1,25 @@
+{
+  "name": "Tap Take Go — Cửa Hàng Thông Minh",
+  "short_name": "Tap Take Go",
+  "description": "Ứng dụng mua sắm tự động không người bán Tap Take Go với RFID, kệ cân thông minh và thanh toán VietQR.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

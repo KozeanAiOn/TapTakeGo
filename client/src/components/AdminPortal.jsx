@@ -93,6 +93,8 @@ export default function AdminPortal() {
   const [usbCalibGrams, setUsbCalibGrams] = useState('391');
   const calibDialogRef = useRef(null);
   const [offlineAlerts, setOfflineAlerts] = useState([]);
+  const [mismatchAlerts, setMismatchAlerts] = useState([]);
+  const mismatchSlotsRef = useRef(new Set());
   const [usbTargetSlotId, setUsbTargetSlotId] = useState('KH1_1');
   const [usbConnected, setUsbConnected] = useState(false);
   const [usbConnecting, setUsbConnecting] = useState(false);
@@ -284,6 +286,58 @@ export default function AdminPortal() {
       }
     };
 
+    const playMismatchBeep = () => {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        [0, 0.18].forEach((offset) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(880, now + offset);
+          gain.gain.setValueAtTime(0.001, now + offset);
+          gain.gain.exponentialRampToValueAtTime(0.14, now + offset + 0.02);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.13);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + offset);
+          osc.stop(now + offset + 0.14);
+        });
+        setTimeout(() => ctx.close().catch(() => {}), 500);
+      } catch {
+        // Ignore browser autoplay restrictions before first user click
+      }
+    };
+
+    const onWeightMismatchAlert = (payload) => {
+      if (!payload?.slot_id) return;
+      const slotKey = String(payload.slot_id).trim().toUpperCase();
+      if (payload.active) {
+        const isNew = !mismatchSlotsRef.current.has(slotKey);
+        mismatchSlotsRef.current.add(slotKey);
+        setMismatchAlerts((prev) => {
+          const filtered = prev.filter((item) => item.slot_id !== slotKey);
+          return [{ ...payload, slot_id: slotKey }, ...filtered];
+        });
+        if (isNew) {
+          playMismatchBeep();
+          setStatusMsg(
+            payload.message || `⚠️ CẢNH BÁO SAI VẬT PHẨM tại ô ${slotKey}!`
+          );
+        }
+      } else {
+        const wasActive = mismatchSlotsRef.current.delete(slotKey);
+        setMismatchAlerts((prev) => prev.filter((item) => item.slot_id !== slotKey));
+        if (wasActive) {
+          setStatusMsg(
+            payload.message || `✓ Đã hết cảnh báo sai vật phẩm tại ô ${slotKey}.`
+          );
+        }
+      }
+    };
+
     const onSensorHealthAlert = (payload) => {
       if (!payload?.key) return;
       setOfflineAlerts((prev) => {
@@ -310,6 +364,7 @@ export default function AdminPortal() {
     socket.on('gate_scan_event', onGateScan);
     socket.on('rfid_mqtt_status', onRfidMqttStatus);
     socket.on('scale_camera_unmatched', onScaleCameraUnmatched);
+    socket.on('weight_mismatch_alert', onWeightMismatchAlert);
     socket.on('sensor_health_alert', onSensorHealthAlert);
 
     return () => {
@@ -324,6 +379,7 @@ export default function AdminPortal() {
       socket.off('gate_scan_event', onGateScan);
       socket.off('rfid_mqtt_status', onRfidMqttStatus);
       socket.off('scale_camera_unmatched', onScaleCameraUnmatched);
+      socket.off('weight_mismatch_alert', onWeightMismatchAlert);
       socket.off('sensor_health_alert', onSensorHealthAlert);
       usbKeepReadingRef.current = false;
       if (usbReaderRef.current) {
@@ -439,6 +495,12 @@ export default function AdminPortal() {
       const res = await apiFetch('/shelves/health');
       if (res && Array.isArray(res.offlineDevices)) {
         setOfflineAlerts(res.offlineDevices);
+      }
+      if (res && Array.isArray(res.mismatchAlerts)) {
+        mismatchSlotsRef.current = new Set(
+          res.mismatchAlerts.map((a) => String(a.slot_id || '').trim().toUpperCase()).filter(Boolean)
+        );
+        setMismatchAlerts(res.mismatchAlerts);
       }
     } catch (e) {
       console.warn('Error fetching system health:', e);
@@ -947,6 +1009,12 @@ export default function AdminPortal() {
       const res = await apiFetch('/shelves');
       if (res.data) setShelves(res.data);
       if (res.sensorReadings) setSensorReadings(res.sensorReadings);
+      if (Array.isArray(res.mismatchAlerts)) {
+        mismatchSlotsRef.current = new Set(
+          res.mismatchAlerts.map((a) => String(a.slot_id || '').trim().toUpperCase()).filter(Boolean)
+        );
+        setMismatchAlerts(res.mismatchAlerts);
+      }
       if (Array.isArray(res.physicalShelves) && res.physicalShelves.length > 0) {
         setPhysicalShelves(res.physicalShelves);
         setSelectedShelfId((prev) =>
@@ -1254,11 +1322,13 @@ export default function AdminPortal() {
             const pcsVal = parsed.pcs !== undefined ? Number(parsed.pcs) : null;
             const factorVal = parsed.factor !== undefined && Number.isFinite(Number(parsed.factor)) ? Number(parsed.factor) : undefined;
             const unitWeightVal = parsed.unit_weight !== undefined && Number.isFinite(Number(parsed.unit_weight)) ? Number(parsed.unit_weight) : undefined;
+            const errorVal = typeof parsed.error === 'string' && parsed.error.trim() ? parsed.error.trim() : null;
+            const diffPctVal = parsed.diff_pct !== undefined && Number.isFinite(Number(parsed.diff_pct)) ? Number(parsed.diff_pct) : null;
             const targetSlot = (parsed.slot_id && typeof parsed.slot_id === 'string' && parsed.slot_id.trim())
               ? parsed.slot_id.trim().toUpperCase()
               : usbTargetSlotRef.current;
 
-            setUsbLastLog({ slot_id: targetSlot, weight: weightVal, pcs: pcsVal, stable: isStable, factor: factorVal });
+            setUsbLastLog({ slot_id: targetSlot, weight: weightVal, pcs: pcsVal, stable: isStable, factor: factorVal, error: errorVal });
 
             // Cap nhat UI ngay lap tuc khong can cho phan hoi mang
             const roundedWeight = Math.max(0, Math.round(weightVal * 10) / 10);
@@ -1273,6 +1343,8 @@ export default function AdminPortal() {
                 stable: isStable,
                 factor: factorVal !== undefined ? factorVal : prev[targetSlot]?.factor,
                 unit_weight: unitWeightVal !== undefined ? unitWeightVal : prev[targetSlot]?.unit_weight,
+                weight_mismatch: errorVal === 'weight_mismatch' ? true : (errorVal === null && roundedWeight <= 5 ? false : prev[targetSlot]?.weight_mismatch),
+                mismatch_diff_pct: diffPctVal !== null ? diffPctVal : (errorVal === null && roundedWeight <= 5 ? null : prev[targetSlot]?.mismatch_diff_pct),
                 updated_at: nowIso
               }
             }));
@@ -1293,32 +1365,37 @@ export default function AdminPortal() {
 
             const now = Date.now();
             if (!lastSentBySlot[targetSlot]) {
-              lastSentBySlot[targetSlot] = { weight: null, stable: null, at: 0 };
+              lastSentBySlot[targetSlot] = { weight: null, stable: null, error: null, at: 0 };
             }
             const slotState = lastSentBySlot[targetSlot];
             const weightMoved = slotState.weight === null || Math.abs(weightVal - slotState.weight) >= 0.2;
             const stableFlipped = isStable !== slotState.stable;
+            const errorFlipped = errorVal !== slotState.error;
             const heartbeatDue = now - slotState.at >= 1500;
 
-            if ((weightMoved || stableFlipped) && now - slotState.at >= 80 || heartbeatDue) {
+            if ((weightMoved || stableFlipped || errorFlipped) && now - slotState.at >= 80 || heartbeatDue) {
               const payload = {
                 slot_id: targetSlot,
                 weight: weightVal,
                 pcs: pcsVal,
                 stable: isStable,
                 ...(factorVal !== undefined ? { factor: factorVal } : {}),
-                ...(unitWeightVal !== undefined ? { unit_weight: unitWeightVal } : {})
+                ...(unitWeightVal !== undefined ? { unit_weight: unitWeightVal } : {}),
+                ...(errorVal ? { error: errorVal } : {}),
+                ...(diffPctVal !== null ? { diff_pct: diffPctVal } : {})
               };
 
               if (socket.connected) {
                 slotState.weight = weightVal;
                 slotState.stable = isStable;
+                slotState.error = errorVal;
                 slotState.at = now;
                 socket.emit('sensor_reading', { ...payload, token: getAuthToken() });
               } else if (!inFlight) {
                 inFlight = true;
                 slotState.weight = weightVal;
                 slotState.stable = isStable;
+                slotState.error = errorVal;
                 slotState.at = now;
 
                 apiFetch('/shelves/sensor-reading', {
@@ -1742,6 +1819,58 @@ export default function AdminPortal() {
         </button>
       </div>
 
+      {/* Global Wrong-Item / Foreign Object Alert Banner (synced with ESP32 OLED) */}
+      {mismatchAlerts.length > 0 && (
+        <div
+          role="alert"
+          className="bg-rose-50 border-2 border-rose-500 rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 text-rose-950 shadow-md"
+        >
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 animate-pulse shadow-sm">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <div className="text-xs leading-relaxed min-w-0">
+              <div className="font-extrabold text-rose-700 uppercase tracking-wide flex flex-wrap items-center gap-2">
+                <span>Cảnh báo sai loại vật phẩm trên kệ ({mismatchAlerts.length})</span>
+                <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold normal-case">
+                  Đang chặn cộng/trừ nhầm giỏ hàng
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                {mismatchAlerts.map((alert) => (
+                  <span
+                    key={alert.slot_id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white border border-rose-300 text-rose-900 font-semibold shadow-sm"
+                  >
+                    <span className="font-mono font-black text-rose-700">{alert.slot_id}</span>
+                    {alert.product_name && <span>• {alert.product_name}:</span>}
+                    <span className="font-mono">
+                      đo <strong>{Number(alert.measured_weight || 0).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}g</strong>
+                      {alert.expected_unit_weight > 0 ? ` ≠ mẫu ${alert.expected_unit_weight}g` : ''}
+                      {alert.diff_pct !== null && alert.diff_pct !== undefined ? ` (lệch ${Number(alert.diff_pct).toFixed(1)}%)` : ''}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          {activeTab !== 'shelves' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (mismatchAlerts[0]?.shelf_id) {
+                  setSelectedShelfId(mismatchAlerts[0].shelf_id);
+                }
+                setActiveTab('shelves');
+              }}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition shadow-sm shrink-0"
+            >
+              Xem Kệ Hàng
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Sensor / Camera Offline Health Alert Banner (IT-19) */}
       {offlineAlerts.length > 0 && (
         <div className="bg-rose-50 border border-rose-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-rose-800 shadow-sm">
@@ -1788,8 +1917,16 @@ export default function AdminPortal() {
           }`}
         >
           <Layers className={`w-3.5 h-3.5 ${activeTab === 'shelves' ? 'text-[#0071E3]' : ''}`} /> Kệ Hàng &amp; Cảm Biến ({shelves.length})
+          {mismatchAlerts.length > 0 && (
+            <span
+              className="px-1.5 h-4 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center font-extrabold animate-pulse tabular-nums"
+              title="Có ô kệ đang bị đặt sai loại vật phẩm"
+            >
+              ⚠️ {mismatchAlerts.length}
+            </span>
+          )}
           {lowStockShelves.length > 0 && (
-            <span className="min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
+            <span className="min-w-4 h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] flex items-center justify-center font-bold tabular-nums">
               {lowStockShelves.length}
             </span>
           )}
@@ -2161,14 +2298,33 @@ export default function AdminPortal() {
                       const displayWeight = Number(currentWeightVal || 0).toLocaleString('vi-VN', {
                         maximumFractionDigits: 1
                       });
+                      const slotMismatchAlert = mismatchAlerts.find((a) => a.slot_id === slot.slot_id);
+                      const isMismatch = Boolean(
+                        liveTelemetry?.weight_mismatch ||
+                        slot.weight_mismatch ||
+                        slotMismatchAlert
+                      );
+                      const mismatchDiffPct =
+                        liveTelemetry?.mismatch_diff_pct ??
+                        slotMismatchAlert?.diff_pct ??
+                        slot.mismatch_diff_pct ??
+                        null;
+                      const mismatchExpected =
+                        liveTelemetry?.mismatch_expected_unit ??
+                        slotMismatchAlert?.expected_unit_weight ??
+                        slot.expected_unit_weight ??
+                        slot.product?.weight_per_unit ??
+                        0;
 
                       return (
                         <div
                           key={slotNum}
-                          className={`bg-white rounded-3xl p-5 border transition-all duration-200 shadow-sm hover:shadow-md flex flex-col justify-between relative group ${
-                            isLowStock
-                              ? 'border-rose-300 ring-2 ring-rose-100'
-                              : 'border-slate-200 hover:border-blue-300'
+                          className={`rounded-3xl p-5 border transition-all duration-200 shadow-sm hover:shadow-md flex flex-col justify-between relative group ${
+                            isMismatch
+                              ? 'bg-rose-50/40 border-rose-500 ring-4 ring-rose-100'
+                              : isLowStock
+                                ? 'bg-white border-rose-300 ring-2 ring-rose-100'
+                                : 'bg-white border-slate-200 hover:border-blue-300'
                           }`}
                         >
                           {/* Card Header */}
@@ -2178,19 +2334,25 @@ export default function AdminPortal() {
                                 <span className="px-2.5 py-1 bg-slate-900 text-white font-mono font-bold text-xs rounded-xl shadow-sm">
                                   Ô {String(slotNum).padStart(2, '0')}
                                 </span>
-                                <span className="px-2.5 py-1 bg-blue-50 text-blue-700 border border-blue-200 font-mono font-extrabold text-xs rounded-xl flex items-center gap-1.5">
-                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                                <span className={`px-2.5 py-1 border font-mono font-extrabold text-xs rounded-xl flex items-center gap-1.5 ${
+                                  isMismatch
+                                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                                    : 'bg-blue-50 text-blue-700 border-blue-200'
+                                }`}>
+                                  <span className={`w-2 h-2 rounded-full animate-pulse ${isMismatch ? 'bg-rose-600' : 'bg-emerald-500'}`} />
                                   {slot.slot_id}
                                 </span>
                               </div>
                               <span
                                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  isLowStock
-                                    ? 'bg-rose-100 text-rose-700 border border-rose-200'
-                                    : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
+                                  isMismatch
+                                    ? 'bg-rose-600 text-white shadow-sm animate-pulse'
+                                    : isLowStock
+                                      ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                                      : 'bg-emerald-100 text-emerald-700 border border-emerald-200'
                                 }`}
                               >
-                                {isLowStock ? '⚠️ Cần bổ sung' : '✓ Hoạt động'}
+                                {isMismatch ? '⚠️ SAI VẬT PHẨM' : isLowStock ? '⚠️ Cần bổ sung' : '✓ Hoạt động'}
                               </span>
                             </div>
 
@@ -2222,7 +2384,9 @@ export default function AdminPortal() {
                             </div>
 
                             {/* Scale Calibration & Metrics Grid */}
-                            <div className="grid grid-cols-3 gap-2 p-3 bg-slate-50 rounded-2xl border border-slate-200 text-center my-3">
+                            <div className={`grid grid-cols-3 gap-2 p-3 rounded-2xl border text-center my-3 ${
+                              isMismatch ? 'bg-white border-rose-300' : 'bg-slate-50 border-slate-200'
+                            }`}>
                               <div>
                                 <span className="text-[10px] text-slate-500 block font-medium">Chuẩn 1 món</span>
                                 <strong className="text-xs font-mono font-extrabold text-slate-800">
@@ -2233,19 +2397,37 @@ export default function AdminPortal() {
                                 <span className="text-[10px] text-slate-500 block font-medium">
                                   Tải trọng cân {hasLiveSensor ? (isScaleStable ? '●' : '⏳') : ''}
                                 </span>
-                                <strong className="text-xs font-mono font-extrabold text-blue-600">
+                                <strong className={`text-xs font-mono font-extrabold ${isMismatch ? 'text-rose-600' : 'text-blue-600'}`}>
                                   {displayWeight}g
                                 </strong>
                               </div>
                               <div>
                                 <span className="text-[10px] text-slate-500 block font-medium">Ước tính SL</span>
-                                <strong className="text-xs font-mono font-black text-emerald-600">
-                                  {liveTelemetry?.pcs !== undefined && liveTelemetry?.pcs !== null
-                                    ? liveTelemetry.pcs
-                                    : (slot.estimated_quantity || 0)} món
+                                <strong className={`text-xs font-mono font-black ${isMismatch ? 'text-rose-600' : 'text-emerald-600'}`}>
+                                  {isMismatch
+                                    ? 'Sai vật!'
+                                    : `${liveTelemetry?.pcs !== undefined && liveTelemetry?.pcs !== null
+                                      ? liveTelemetry.pcs
+                                      : (slot.estimated_quantity || 0)} món`}
                                 </strong>
                               </div>
                             </div>
+
+                            {isMismatch && (
+                              <div
+                                role="alert"
+                                className="mb-3 px-3 py-2 rounded-xl bg-rose-600 text-white text-[11px] font-bold flex items-start gap-2 shadow-sm"
+                              >
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-200" />
+                                <div className="leading-snug">
+                                  <div>SAI LOẠI VẬT PHẨM TRÊN Ô {slot.slot_id}!</div>
+                                  <div className="font-medium text-rose-100 mt-0.5">
+                                    Đang cân {displayWeight}g{mismatchExpected > 0 ? ` ≠ bội số mẫu ${mismatchExpected}g` : ''}
+                                    {mismatchDiffPct !== null ? ` (lệch ${Number(mismatchDiffPct).toFixed(1)}%)` : ''}. Hãy kiểm tra lại vật đặt trên cân.
+                                  </div>
+                                </div>
+                              </div>
+                            )}
                           </div>
 
                           {/* Card Footer Actions */}
@@ -2316,24 +2498,36 @@ export default function AdminPortal() {
                     // CASE B: EMPTY SLOT (NO SCALE CONFIGURED YET)
                     const standardSlotId = getStandardSlotId(selectedShelfId, slotNum);
                     const unconfiguredLive = sensorReadings[standardSlotId];
+                    const unconfiguredMismatchAlert = mismatchAlerts.find((a) => a.slot_id === standardSlotId);
+                    const isUnconfiguredMismatch = Boolean(
+                      unconfiguredLive?.weight_mismatch || unconfiguredMismatchAlert
+                    );
+                    const unconfiguredDiffPct =
+                      unconfiguredLive?.mismatch_diff_pct ?? unconfiguredMismatchAlert?.diff_pct ?? null;
 
                     return (
                       <div
                         key={slotNum}
                         onClick={() => openSlotConfigModal(slotNum, null)}
                         className={`rounded-3xl p-6 border-2 border-dashed transition-all duration-200 flex flex-col items-center justify-center text-center cursor-pointer min-h-[260px] group shadow-inner ${
-                          unconfiguredLive
-                            ? 'bg-emerald-50/50 hover:bg-emerald-50 border-emerald-300 hover:border-emerald-500'
-                            : 'bg-slate-50/70 hover:bg-blue-50/40 border-slate-300 hover:border-blue-400'
+                          isUnconfiguredMismatch
+                            ? 'bg-rose-50/80 hover:bg-rose-50 border-rose-500 ring-4 ring-rose-100'
+                            : unconfiguredLive
+                              ? 'bg-emerald-50/50 hover:bg-emerald-50 border-emerald-300 hover:border-emerald-500'
+                              : 'bg-slate-50/70 hover:bg-blue-50/40 border-slate-300 hover:border-blue-400'
                         }`}
                       >
                         <div className="flex items-center justify-between w-full mb-3">
                           <span className="px-2.5 py-1 bg-slate-200 text-slate-700 font-mono font-bold text-xs rounded-xl">
                             Ô {String(slotNum).padStart(2, '0')}
                           </span>
-                          <span className="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 font-mono text-[11px] font-black border border-blue-200 flex items-center gap-1">
-                            <span className={`w-1.5 h-1.5 rounded-full ${unconfiguredLive ? 'bg-emerald-500 animate-ping' : 'bg-blue-500'}`} />
-                            {standardSlotId}
+                          <span className={`px-2 py-0.5 rounded-lg font-mono text-[11px] font-black border flex items-center gap-1 ${
+                            isUnconfiguredMismatch
+                              ? 'bg-rose-600 text-white border-rose-600 animate-pulse'
+                              : 'bg-blue-50 text-blue-700 border-blue-200'
+                          }`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${isUnconfiguredMismatch ? 'bg-amber-200 animate-ping' : unconfiguredLive ? 'bg-emerald-500 animate-ping' : 'bg-blue-500'}`} />
+                            {isUnconfiguredMismatch ? `⚠️ ${standardSlotId}` : standardSlotId}
                           </span>
                         </div>
 
@@ -2345,7 +2539,15 @@ export default function AdminPortal() {
                           Ô Trống — Chưa Gắn Cân
                         </h4>
 
-                        {unconfiguredLive ? (
+                        {isUnconfiguredMismatch ? (
+                          <div
+                            role="alert"
+                            className="my-2 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold shadow-sm"
+                          >
+                            ⚠️ SAI LOẠI VẬT! Đo {unconfiguredLive?.weight ?? unconfiguredMismatchAlert?.measured_weight ?? 0}g
+                            {unconfiguredDiffPct !== null ? ` (lệch ${Number(unconfiguredDiffPct).toFixed(1)}%)` : ''}
+                          </div>
+                        ) : unconfiguredLive ? (
                           <div className="my-2 px-3 py-1.5 rounded-xl bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-mono font-extrabold">
                             📡 Đang đo thực tế: {unconfiguredLive.weight}g ({unconfiguredLive.stable ? 'Ổn định' : 'Đang cân'})
                           </div>

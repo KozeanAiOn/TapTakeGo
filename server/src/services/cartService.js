@@ -9,6 +9,11 @@ const latestSensorReadings = new Map();
 const processedEventIds = new Map();
 const MAX_PROCESSED_EVENTS = 5000;
 const deviceHealthMap = new Map();
+const activeMismatchAlerts = new Map();
+
+export function getActiveMismatchAlerts() {
+  return Array.from(activeMismatchAlerts.values());
+}
 
 /**
  * Generate a 100% unique, monotonically sequenced invoice/order code
@@ -112,10 +117,13 @@ export function reportDeviceHealth({ source = 'loadcell', slotId = null, status 
 export function getSystemHealth() {
   const devices = Array.from(deviceHealthMap.values());
   const offlineDevices = devices.filter((d) => d.status === 'OFFLINE');
+  const mismatchAlerts = getActiveMismatchAlerts();
   return {
-    healthy: offlineDevices.length === 0,
+    healthy: offlineDevices.length === 0 && mismatchAlerts.length === 0,
     offlineCount: offlineDevices.length,
     offlineDevices,
+    mismatchCount: mismatchAlerts.length,
+    mismatchAlerts,
     devices,
     updated_at: new Date().toISOString()
   };
@@ -592,6 +600,8 @@ export async function handleAbsoluteWeightReading({
   pcs = null,
   factor = null,
   unitWeight: sensorUnitWeight = null,
+  sensorError = null,
+  diffPct = null,
   stable = true,
   userId = null,
   autoCart = true,
@@ -684,6 +694,75 @@ export async function handleAbsoluteWeightReading({
   const parsedUnitWeight = sensorUnitWeight !== null && sensorUnitWeight !== undefined && !Number.isNaN(Number(sensorUnitWeight))
     ? Math.round(Number(sensorUnitWeight) * 10) / 10
     : (prevReading?.unit_weight ?? null);
+
+  const slot = store.data.shelfSlots.find((s) => s.slot_id === cleanSlotId) || null;
+  const product = slot ? (store.data.products.find((p) => p._id === slot.product_id) || null) : null;
+  const effectiveUnitWeight = slot
+    ? ((product && product.weight_per_unit) || slot.expected_unit_weight || 48)
+    : (parsedUnitWeight || 0);
+
+  // Evaluate wrong-item mismatch using the exact same single-unit 10% rule as ESP32 OLED
+  let isMismatch = Boolean(prevReading?.weight_mismatch);
+  let mismatchDiffPct = prevReading?.mismatch_diff_pct ?? 0;
+
+  if (measuredWeight < 5) {
+    isMismatch = false;
+    mismatchDiffPct = 0;
+  } else if (isStable) {
+    if (slot && effectiveUnitWeight >= 5) {
+      const k = Math.round(measuredWeight / effectiveUnitWeight);
+      if (k <= 0) {
+        isMismatch = true;
+        mismatchDiffPct = Math.round(((effectiveUnitWeight - measuredWeight) / effectiveUnitWeight) * 1000) / 10;
+      } else {
+        const diff = Math.abs(measuredWeight - k * effectiveUnitWeight);
+        mismatchDiffPct = Math.round((diff / effectiveUnitWeight) * 1000) / 10;
+        isMismatch = diff > effectiveUnitWeight * 0.10;
+      }
+    } else if (sensorError === 'weight_mismatch') {
+      isMismatch = true;
+      mismatchDiffPct = diffPct !== null && diffPct !== undefined && !Number.isNaN(Number(diffPct))
+        ? Math.round(Number(diffPct) * 10) / 10
+        : 0;
+    } else {
+      isMismatch = false;
+      mismatchDiffPct = 0;
+    }
+  }
+
+  const mismatchMessage = isMismatch
+    ? `Sai loại vật tại ${cleanSlotId}${product?.name ? ` (${product.name})` : ''}: cân đo ${Math.round(measuredWeight)}g ≠ mẫu ${Math.round(effectiveUnitWeight)}g (lệch ${mismatchDiffPct}%).`
+    : '';
+
+  const prevAlert = activeMismatchAlerts.get(cleanSlotId);
+  if (isMismatch) {
+    const alertObj = {
+      active: true,
+      slot_id: cleanSlotId,
+      shelf_id: slot?.shelf_id || 'SHELF_01',
+      slot_number: slot?.slot_number || null,
+      product_name: product?.name || 'Ô chưa gán sản phẩm',
+      measured_weight: measuredWeight,
+      expected_unit_weight: effectiveUnitWeight,
+      diff_pct: mismatchDiffPct,
+      message: mismatchMessage,
+      updated_at: now
+    };
+    activeMismatchAlerts.set(cleanSlotId, alertObj);
+    const weightDelta = prevAlert ? Math.abs(prevAlert.measured_weight - measuredWeight) : Infinity;
+    if (!prevAlert || weightDelta >= 3.0) {
+      emitRealtime('weight_mismatch_alert', alertObj);
+    }
+  } else if (prevAlert) {
+    activeMismatchAlerts.delete(cleanSlotId);
+    emitRealtime('weight_mismatch_alert', {
+      active: false,
+      slot_id: cleanSlotId,
+      message: `Cân ${cleanSlotId} đã trở lại bình thường.`,
+      updated_at: now
+    });
+  }
+
   const telemetry = {
     slot_id: cleanSlotId,
     weight: measuredWeight,
@@ -692,6 +771,10 @@ export async function handleAbsoluteWeightReading({
     unit_weight: parsedUnitWeight,
     stable: isStable,
     offline: false,
+    weight_mismatch: isMismatch,
+    mismatch_diff_pct: isMismatch ? mismatchDiffPct : 0,
+    mismatch_expected_unit: effectiveUnitWeight || null,
+    mismatch_message: mismatchMessage,
     updated_at: now
   };
   latestSensorReadings.set(cleanSlotId, telemetry);
@@ -701,42 +784,49 @@ export async function handleAbsoluteWeightReading({
     Math.abs(measuredWeight - prevReading.weight) >= 0.2 ||
     prevReading.stable !== isStable ||
     prevReading.factor !== parsedFactor ||
+    Boolean(prevReading.weight_mismatch) !== isMismatch ||
     Date.now() - new Date(prevReading.updated_at).getTime() >= 3000;
 
   if (shouldBroadcastTelemetry) {
     emitRealtime('sensor_reading', telemetry);
   }
 
-  const slot = store.data.shelfSlots.find((s) => s.slot_id === cleanSlotId);
   if (!slot) {
     return {
       success: true,
       configured: false,
       slot_id: cleanSlotId,
       telemetry,
-      message: `Đã nhận ${measuredWeight}g từ cân ${cleanSlotId} (ô chưa gán sản phẩm)`
+      weight_mismatch: isMismatch,
+      message: isMismatch
+        ? mismatchMessage
+        : `Đã nhận ${measuredWeight}g từ cân ${cleanSlotId} (ô chưa gán sản phẩm)`
     };
   }
 
-  const product = store.data.products.find((p) => p._id === slot.product_id) || null;
-  const unitWeight = (product && product.weight_per_unit) || slot.expected_unit_weight || 48;
+  const unitWeight = effectiveUnitWeight || 48;
   const prevWeight = Number(slot.current_total_weight) || 0;
   const prevStable = slot.scale_stable;
+  const prevMismatch = Boolean(slot.weight_mismatch);
   if (slot.last_stable_weight === undefined) {
     slot.last_stable_weight = prevWeight;
   }
 
   const weightChanged = Math.abs(measuredWeight - prevWeight) >= 0.2;
   const stableChanged = prevStable !== isStable;
+  const mismatchChanged = prevMismatch !== isMismatch;
 
   slot.current_total_weight = measuredWeight;
   slot.scale_stable = isStable;
   slot.scale_pcs = parsedPcs;
   slot.sensor_offline = false;
+  slot.weight_mismatch = isMismatch;
+  slot.mismatch_diff_pct = isMismatch ? mismatchDiffPct : 0;
+  slot.mismatch_message = mismatchMessage;
   slot.last_sensor_at = now;
   slot.status = measuredWeight < unitWeight * 2 ? 'Needs Restock' : 'Active';
 
-  if (weightChanged || stableChanged) {
+  if (weightChanged || stableChanged || mismatchChanged) {
     slot.last_updated = now;
   }
 
@@ -762,7 +852,13 @@ export async function handleAbsoluteWeightReading({
     slot.last_stable_weight = measuredWeight;
   } else if (isStable) {
     const settledDiff = Math.round((measuredWeight - slot.last_stable_weight) * 10) / 10;
-    deltaUnits = computeDeltaUnits(settledDiff, unitWeight);
+    // Block false cart billing/refunds while a foreign wrong-weight item is on the shelf
+    // and preserve last_stable_weight so taking/returning real items settles cleanly once cleared.
+    if (isMismatch) {
+      deltaUnits = 0;
+    } else {
+      deltaUnits = computeDeltaUnits(settledDiff, unitWeight);
+    }
 
     if (deltaUnits !== 0) {
       slot.last_stable_weight = measuredWeight;
@@ -799,7 +895,7 @@ export async function handleAbsoluteWeightReading({
   const estimatedQuantity = unitWeight > 0 ? Math.round(measuredWeight / unitWeight) : 0;
   const enrichedSlot = { ...slot, product, estimated_quantity: estimatedQuantity };
 
-  if (weightChanged || stableChanged || cartResult.updated || wasOffline) {
+  if (weightChanged || stableChanged || mismatchChanged || cartResult.updated || wasOffline) {
     emitRealtime('shelf_updated', { type: 'sensor_weight', slot: enrichedSlot, product });
   }
 
@@ -816,6 +912,9 @@ export async function handleAbsoluteWeightReading({
     configured: true,
     slot: enrichedSlot,
     telemetry,
+    weight_mismatch: isMismatch,
+    mismatch_diff_pct: isMismatch ? mismatchDiffPct : 0,
+    mismatch_message: mismatchMessage,
     deltaUnits: cartResult.updated ? deltaUnits : 0,
     cartUpdated: Boolean(cartResult.updated),
     cart: cartResult.cart || null,
