@@ -134,16 +134,80 @@ def save_sample(frame, boxes, classes):
     return img_path, lbl_path, len(lines)
 
 
-def generate_position_balanced_composites(train_imgs, classes, seed=42, max_composites=240):
+def _draw_synthetic_distractor(bg, rng, cx_norm, cy_norm, ref_h_px):
+    """Draw a realistic foreign object (black remote, phone, button-side remote, power bank, colored box) onto bg."""
+    bh_img, bw_img = bg.shape[:2]
+    kind = rng.choice(["remote_back", "remote_buttons", "phone_dark", "white_block", "colored_bottle"])
+    ar = rng.uniform(1.8, 3.5)
+    nh = max(45, min(int(bh_img * 0.50), int(round(ref_h_px * rng.uniform(0.65, 1.15)))))
+    nw = max(18, min(int(bw_img * 0.22), int(round(nh / ar))))
+
+    px1 = max(4, min(bw_img - nw - 4, int(round(cx_norm * bw_img - nw / 2.0))))
+    py1 = max(4, min(bh_img - nh - 4, int(round(cy_norm * bh_img - nh / 2.0))))
+    px2, py2 = px1 + nw, py1 + nh
+
+    patch = np.zeros((nh, nw, 3), dtype=np.uint8)
+    if kind in ("remote_back", "remote_buttons", "phone_dark"):
+        base_v = rng.randint(24, 78)
+        tint = (rng.randint(-6, 6), rng.randint(-6, 6), rng.randint(-6, 8))
+        patch[:, :, 0] = np.clip(base_v + tint[0], 10, 110)
+        patch[:, :, 1] = np.clip(base_v + tint[1], 10, 110)
+        patch[:, :, 2] = np.clip(base_v + tint[2], 10, 110)
+        # Subtle vertical matte sheen gradient like backlit remote plastic
+        grad = np.linspace(rng.uniform(-12, 8), rng.uniform(-8, 12), nh).reshape(nh, 1, 1)
+        noise = rng.randint(1, 3)
+        patch = np.clip(patch.astype(np.float32) + grad, 8, 125).astype(np.uint8)
+        if kind == "remote_buttons":
+            # Add small dark/gray button dots in a tidy grid
+            btn_col = (min(255, base_v + 28), min(255, base_v + 28), min(255, base_v + 28))
+            cols = rng.choice([2, 3])
+            rows = rng.randint(4, 7)
+            for r in range(rows):
+                for c in range(cols):
+                    bx = int((c + 0.5) * nw / cols)
+                    by = int(nh * 0.14 + r * (nh * 0.65 / max(1, rows)))
+                    cv2.circle(patch, (bx, by), max(2, nw // 12), btn_col, -1)
+        elif kind == "phone_dark":
+            # Add camera bump square near top-left
+            cv2.rectangle(patch, (3, 3), (max(8, nw // 3), max(10, nh // 6)), (base_v + 15, base_v + 15, base_v + 15), -1)
+    elif kind == "white_block":
+        base_v = rng.randint(145, 225)
+        patch[:, :] = (base_v, base_v, base_v)
+        grad = np.linspace(-15, 12, nw).reshape(1, nw, 1)
+        patch = np.clip(patch.astype(np.float32) + grad, 100, 245).astype(np.uint8)
+    else:
+        # Vivid foreign color bottle/box (red, blue, orange, yellow, brown)
+        palette = [(30, 40, 195), (185, 75, 25), (30, 135, 220), (45, 195, 225), (45, 75, 130)]
+        col = palette[rng.randrange(len(palette))]
+        patch[:, :] = col
+        cv2.rectangle(patch, (0, int(nh * 0.35)), (nw - 1, int(nh * 0.65)), (225, 225, 225), -1)
+
+    # Rounded corner alpha mask so it looks like a real physical object in the acrylic shelf
+    mask = np.zeros((nh, nw), dtype=np.uint8)
+    rad = max(3, min(nw // 4, 10))
+    cv2.rectangle(mask, (rad, 0), (nw - rad - 1, nh - 1), 255, -1)
+    cv2.rectangle(mask, (0, rad), (nw - 1, nh - rad - 1), 255, -1)
+    for cx_r, cy_r in [(rad, rad), (nw - rad - 1, rad), (rad, nh - rad - 1), (nw - rad - 1, nh - rad - 1)]:
+        cv2.circle(mask, (cx_r, cy_r), rad, 255, -1)
+    mask_f = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (5, 5), 0)[:, :, None]
+
+    roi = bg[py1:py2, px1:px2].astype(np.float32)
+    bg[py1:py2, px1:px2] = np.clip(patch.astype(np.float32) * mask_f + roi * (1.0 - mask_f), 0, 255).astype(np.uint8)
+    return (px1, py1, px2, py2)
+
+
+def generate_position_balanced_composites(train_imgs, classes, seed=42, max_composites=240, max_hard_negatives=120):
     """
     Break spatial position bias (e.g. Monster_Zero always left, Monster always right) by pasting
     real can crops onto real empty acrylic-shelf backgrounds across left/center/right slots,
-    same-class pairs (2x Monster_Zero, 2x Monster), swapped pairs, and 3-can scenes with brightness jitter.
+    same-class pairs (2x Monster_Zero, 2x Monster), swapped pairs, 3-can scenes, AND hard-negative
+    distractors (remotes, phones, blank blocks, colored objects) so foreign items are ignored!
     """
     rng = random.Random(seed + 1337)
     empty_bgs = []
     crops_by_cls = {}
     y_centers = []
+    can_heights = []
 
     for img_path in train_imgs:
         lbl_path = RAW_DIR / "labels" / f"{img_path.stem}.txt"
@@ -169,12 +233,14 @@ def generate_position_balanced_composites(train_imgs, classes, seed=42, max_comp
             if crop.shape[0] >= 35 and crop.shape[1] >= 18:
                 crops_by_cls.setdefault(cid, []).append(crop)
                 y_centers.append(cy)
+                can_heights.append(crop.shape[0])
 
     active_classes = [cid for cid, arr in crops_by_cls.items() if len(arr) >= 5]
     if not empty_bgs or not active_classes:
         return 0
 
     base_cy = float(np.median(y_centers)) if y_centers else 0.42
+    ref_h_px = float(np.median(can_heights)) if can_heights else 180.0
     created = 0
     for idx in range(max_composites):
         bg = rng.choice(empty_bgs).copy()
@@ -244,11 +310,34 @@ def generate_position_balanced_composites(train_imgs, classes, seed=42, max_comp
             nbh = (py2 - py1) / float(bh_img)
             lbl_lines.append(f"{cid} {ncx:.6f} {ncy:.6f} {nbw:.6f} {nbh:.6f}")
 
+        # On 20% of 1-can composites, also place a non-overlapping foreign distractor next to the can (unlabeled!)
+        if n_cans == 1 and placed_boxes and rng.random() < 0.35:
+            can_x_norm = ((placed_boxes[0][0] + placed_boxes[0][2]) / 2.0) / bw_img
+            dist_x = min(0.60, can_x_norm + rng.uniform(0.12, 0.19)) if can_x_norm < 0.45 else max(0.30, can_x_norm - rng.uniform(0.12, 0.19))
+            _draw_synthetic_distractor(bg, rng, dist_x, base_cy + rng.uniform(-0.04, 0.04), ref_h_px)
+
         if lbl_lines:
             stem = f"synth_bal_{idx:04d}"
             cv2.imwrite(str(DATASET_DIR / "images" / "train" / f"{stem}.jpg"), bg)
             (DATASET_DIR / "labels" / "train" / f"{stem}.txt").write_text("\n".join(lbl_lines) + "\n", encoding="utf-8")
             created += 1
+
+    # Pure hard-negative background scenes (1-2 foreign objects inside acrylic box, EMPTY label file!)
+    for idx in range(max_hard_negatives):
+        bg = rng.choice(empty_bgs).copy()
+        n_dist = rng.choices([1, 2], weights=[0.65, 0.35], k=1)[0]
+        if n_dist == 1:
+            xs = [rng.uniform(0.30, 0.58)]
+        else:
+            x0 = rng.uniform(0.30, 0.42)
+            xs = [x0, min(0.60, x0 + rng.uniform(0.11, 0.18))]
+        for cx_d in xs:
+            _draw_synthetic_distractor(bg, rng, cx_d, base_cy + rng.uniform(-0.06, 0.06), ref_h_px)
+        stem = f"synth_neg_{idx:04d}"
+        cv2.imwrite(str(DATASET_DIR / "images" / "train" / f"{stem}.jpg"), bg)
+        (DATASET_DIR / "labels" / "train" / f"{stem}.txt").write_text("", encoding="utf-8")
+        created += 1
+
     return created
 
 
@@ -352,7 +441,7 @@ def train_model(classes, epochs=60, imgsz=640, batch=16):
         try:
             print("[TRAIN] Dang xuat CUDA FP16 ONNX de chay 30 FPS...")
             exp_m = YOLO(str(prod_path))
-            exported = exp_m.export(format="onnx", imgsz=imgsz, half=True, simplify=False, device=0)
+            exported = exp_m.export(format="onnx", imgsz=imgsz, half=False, simplify=True, device=0)
             exp_p = Path(exported)
             if exp_p.is_file() and exp_p.resolve() != onnx_path.resolve():
                 exp_p.replace(onnx_path)
@@ -494,7 +583,7 @@ def run_collector(source, cam_label, classes, epochs, mirror=False):
             )
             cv2.putText(
                 vis,
-                "S: Luu 1 | B: Chup 10 | N: Ke trong | U: Hoan tac | A: Goi y | X/C: Xoa box | T: TRAIN | Q: Thoat",
+                "S: Luu 1 | B: Chup 10 | N: Ke trong/Vat la | U: Hoan tac | A: Goi y | X/C: Xoa | T: TRAIN | Q: Thoat",
                 (10, 44), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (220, 220, 220), 1, cv2.LINE_AA,
             )
 

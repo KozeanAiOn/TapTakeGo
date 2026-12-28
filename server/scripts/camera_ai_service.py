@@ -416,7 +416,7 @@ def load_fast_yolo(pt_path, onnx_path, task, imgsz, use_cuda):
             if need_export and pt_path.is_file():
                 print(f"[AI Vision] Exporting FP16 ONNX ({imgsz}) for fast GPU inference: {onnx_path.name}...", flush=True)
                 tmp_m = YOLO(str(pt_path))
-                exported = tmp_m.export(format="onnx", imgsz=imgsz, half=True, simplify=False, device=0)
+                exported = tmp_m.export(format="onnx", imgsz=imgsz, half=False, simplify=True, device=0)
                 exp_p = Path(exported)
                 if exp_p.is_file() and exp_p.resolve() != onnx_path.resolve():
                     onnx_path.parent.mkdir(parents=True, exist_ok=True)
@@ -607,7 +607,8 @@ def run_person_recognition(
                         pb for pb in state.pending_entry_bindings
                         if (now_bind_ts - pb.get("ts", 0)) <= 120.0
                     ]
-                    if d.customer_id not in state.customer_labels and state.pending_entry_bindings:
+                    # Only auto-pop when 1 entry is unambiguously pending (prevents slapping Giang onto Thang!)
+                    if d.customer_id not in state.customer_labels and len(state.pending_entry_bindings) == 1:
                         pb = state.pending_entry_bindings.pop(0)
                         state.customer_labels[d.customer_id] = pb["name"]
                         labels_map[d.customer_id] = pb["name"]
@@ -1094,40 +1095,72 @@ def dedup_cross_class(raw_dets, iou_thresh=0.72):
 
 
 def verify_monster_variant(raw_hd, x1_hd, y1_hd, x2_hd, y2_hd, pred_name):
-    """Physics-based HSV brightness/color safeguard separating jet-black Monster from white/silver Monster_Zero."""
+    """Physics + graphic texture safeguard: rejects plain/foreign objects (remotes, phones, blank boxes) and separates Monster vs Monster_Zero."""
     if pred_name not in ("Monster", "Monster_Zero"):
         return pred_name
     rh, rw = raw_hd.shape[:2]
-    bx1 = max(0, min(rw - 1, int(x1_hd)))
-    by1 = max(0, min(rh - 1, int(y1_hd)))
-    bx2 = max(bx1 + 1, min(rw, int(x2_hd)))
-    by2 = max(by1 + 1, min(rh, int(y2_hd)))
+    bx1 = max(0, min(rw - 1, int(round(x1_hd))))
+    by1 = max(0, min(rh - 1, int(round(y1_hd))))
+    bx2 = max(bx1 + 1, min(rw, int(round(x2_hd))))
+    by2 = max(by1 + 1, min(rh, int(round(y2_hd))))
     ch, cw = by2 - by1, bx2 - bx1
     if ch < 20 or cw < 12:
-        return pred_name
+        return None
 
     # Focus on inner can body (exclude transparent acrylic background margins)
-    iy1 = by1 + int(ch * 0.15)
-    iy2 = by1 + int(ch * 0.85)
-    ix1 = bx1 + int(cw * 0.18)
-    ix2 = bx1 + int(cw * 0.82)
+    iy1 = by1 + int(ch * 0.12)
+    iy2 = by1 + int(ch * 0.88)
+    ix1 = bx1 + int(cw * 0.15)
+    ix2 = bx1 + int(cw * 0.85)
     inner = raw_hd[iy1:iy2, ix1:ix2]
-    if inner.size == 0:
-        return pred_name
+    if inner.size == 0 or inner.shape[0] < 8 or inner.shape[1] < 6:
+        return None
 
-    hsv = cv2.cvtColor(inner, cv2.COLOR_BGR2HSV)
-    v = hsv[:, :, 2]
-    s = hsv[:, :, 1]
+    # Scale-normalized 120px crop so Canny edges & Laplacian detail stay consistent across 640p/720p/1080p
+    scale_h = 120.0 / float(inner.shape[0])
+    norm_w = max(12, int(round(inner.shape[1] * scale_h)))
+    inner_norm = cv2.resize(
+        inner,
+        (norm_w, 120),
+        interpolation=cv2.INTER_AREA if scale_h < 1.0 else cv2.INTER_LINEAR,
+    )
+
+    hsv = cv2.cvtColor(inner_norm, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(inner_norm, cv2.COLOR_BGR2GRAY)
     h = hsv[:, :, 0]
-    med_v = float(np.median(v))
-    dark_pct = float(np.mean(v < 55)) * 100.0
-    green_pct = float(np.mean((h >= 35) & (h <= 85) & (s >= 55) & (v >= 40))) * 100.0
+    s = hsv[:, :, 1]
+    v = hsv[:, :, 2]
 
-    # A jet-black Monster can has >=35% dark pixels (or bright green claw); backlit white Monster_Zero has <15% dark pixels and 0% green
+    med_v = float(np.median(v))
+    p10_v = float(np.percentile(v, 10))
+    p90_v = float(np.percentile(v, 90))
+    std_v = float(np.std(v))
+    dyn_v = p90_v - p10_v
+    dark_pct = float(np.mean(v < 55)) * 100.0
+    green_pct = float(np.mean((h >= 32) & (h <= 88) & (s >= 50) & (v >= 38))) * 100.0
+    foreign_color_pct = float(np.mean(((h < 25) | (h > 98)) & (s >= 115) & (v >= 65))) * 100.0
+    edge_pct = float(np.mean(cv2.Canny(gray, 45, 130) > 0)) * 100.0
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+    # 1) Reject matte / featureless foreign objects (e.g. black TV/AC remote, phone back, blank box)
+    if std_v < 11.5 or dyn_v < 24.0 or edge_pct < 4.5 or lap_var < 90.0:
+        return None
+    # 2) Reject vivid non-Monster colored packages (red, blue, yellow, orange foreign items)
+    if foreign_color_pct > 45.0:
+        return None
+
+    # 3) Variant separation: jet-black Monster vs white/silver Monster_Zero
     if pred_name == "Monster" and dark_pct < 18.0 and green_pct < 0.8 and med_v >= 65.0:
-        return "Monster_Zero"
-    if pred_name == "Monster_Zero" and ((dark_pct > 35.0 and med_v < 58.0) or (dark_pct > 28.0 and green_pct >= 2.0)):
-        return "Monster"
+        pred_name = "Monster_Zero"
+    elif pred_name == "Monster_Zero" and ((dark_pct > 35.0 and med_v < 58.0) or (dark_pct > 28.0 and green_pct >= 2.0)):
+        pred_name = "Monster"
+
+    # 4) Reject dark flat objects masquerading as Monster_Zero or dim featureless objects as Monster
+    if pred_name == "Monster_Zero" and (med_v < 68.0 or p90_v < 85.0):
+        return None
+    if pred_name == "Monster" and p90_v < 78.0:
+        return None
+
     return pred_name
 
 
@@ -1500,6 +1533,8 @@ def camera_inference_loop():
                             xyxy_c[3] + cy1,
                             name,
                         )
+                        if not name:
+                            continue
                         raw_dets.append({
                             "name": name,
                             "confidence": conf,
@@ -2264,7 +2299,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                         cname_val = str(data['customer_name'] or '').strip()
                         if cid_key:
                             if cname_val:
+                                norm_new = _ascii_label(cname_val).lower().strip()
+                                for other_cid in [k for k, v in state.customer_labels.items() if k != cid_key and _ascii_label(v).lower().strip() == norm_new]:
+                                    state.customer_labels.pop(other_cid, None)
                                 state.customer_labels[cid_key] = cname_val
+                                state.pending_entry_bindings = [
+                                    pb for pb in state.pending_entry_bindings
+                                    if _ascii_label(pb.get("name", "")).lower().strip() != norm_new
+                                ]
                             else:
                                 state.customer_labels.pop(cid_key, None)
                     if data.get('reset_customers'):

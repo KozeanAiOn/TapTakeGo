@@ -29,7 +29,7 @@
 // ==============================================================================
 
 // [QUAN TRỌNG] Đặt mã vị trí cân: "KH1_1" (Cân 1), "KH1_2" (Cân 2), "KH1_3" (Cân 3)
-const char* SLOT_ID = "KH1_1";
+const char* SLOT_ID = "KH1_2";
 
 // Cấu hình mạng WiFi
 const char* WIFI_SSID     = "Minh Hien";    // <-- Tên WiFi của bạn

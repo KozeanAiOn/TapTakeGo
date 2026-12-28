@@ -77,13 +77,21 @@ function fetchPythonStatus(port, host = aiConfig.host) {
   });
 }
 
-// Helper to normalize names for fuzzy matching between AI classes and DB products
-function normName(s) {
+// Helper to normalize names (including stripping Vietnamese diacritics: "Thắng" <-> "Thang")
+function normalizeViName(s) {
   return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
     .toLowerCase()
     .replace(/[_\-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function normName(s) {
+  return normalizeViName(s);
 }
 
 function matchProductRank(aiProdName, dbProdName) {
@@ -95,42 +103,122 @@ function matchProductRank(aiProdName, dbProdName) {
   return 0;
 }
 
+/**
+ * Match a camera label (e.g. "Thang", "Thắng", "Nguyen Quang Thang", or phone number)
+ * to the right non-admin customer, prioritizing customers currently inside the store.
+ */
+function findBestUserByLabel(label, preferInStore = true) {
+  const raw = String(label || '').trim();
+  const lblNorm = normalizeViName(raw);
+  if (!lblNorm) return null;
+
+  const allCustomers = (store.data.users || []).filter((u) => u.role !== 'admin');
+  if (allCustomers.length === 0) return null;
+
+  const pools = preferInStore
+    ? [allCustomers.filter((u) => u.is_in_store), allCustomers]
+    : [allCustomers];
+
+  const lblTokens = lblNorm.split(' ').filter(Boolean);
+
+  for (const pool of pools) {
+    if (!pool.length) continue;
+
+    // 1. Exact accent-insensitive full name, phone, or username match
+    const exact = pool.find(
+      (u) =>
+        normalizeViName(u.name) === lblNorm ||
+        String(u.phone_number || '').trim() === raw ||
+        normalizeViName(u.username) === lblNorm
+    );
+    if (exact) return exact;
+
+    // 2. Exact given-name (last word) match — e.g. "Thang" -> "Nguyễn Quang Thắng"
+    if (lblTokens.length === 1) {
+      const lastWordMatches = pool.filter((u) => {
+        const toks = normalizeViName(u.name).split(' ').filter(Boolean);
+        return toks.length > 0 && toks[toks.length - 1] === lblNorm;
+      });
+      if (lastWordMatches.length === 1) return lastWordMatches[0];
+    }
+
+    // 3. All words in label appear as whole words in user's full name
+    const wholeTokenMatches = pool.filter((u) => {
+      const toks = normalizeViName(u.name).split(' ').filter(Boolean);
+      return lblTokens.every((lt) => toks.includes(lt));
+    });
+    if (wholeTokenMatches.length === 1) return wholeTokenMatches[0];
+
+    // 4. Unique substring match (only if >= 2 chars)
+    if (lblNorm.length >= 2) {
+      const subMatches = pool.filter((u) => normalizeViName(u.name).includes(lblNorm));
+      if (subMatches.length === 1) return subMatches[0];
+    }
+  }
+
+  return null;
+}
+
+function bindCidToUser(cid, user, customLabel = null) {
+  if (!cid || !user) return;
+  // Ensure one physical customer isn't bound to two different C0xx IDs simultaneously
+  for (const [otherCid, otherUid] of Object.entries(customerUserMap)) {
+    if (otherCid !== cid && otherUid === user._id) {
+      delete customerUserMap[otherCid];
+    }
+  }
+  customerUserMap[cid] = user._id;
+  customerLabels[cid] = customLabel || user.name;
+  pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== user._id);
+}
+
 function mapAiCidToStoreUser(cid, liveStats) {
   if (!cid) return null;
   const customers = (store.data.users || []).filter((u) => u.role !== 'admin');
   if (customers.length === 0) return null;
 
+  const liveLabel = String(liveStats?.customer_labels?.[cid] || '').trim();
+  const cachedLabel = String(customerLabels[cid] || '').trim();
+  const effectiveLabel = liveLabel || cachedLabel;
+
+  // 1. Always honor an explicit camera label first (accent-insensitive: "Thang" -> "Thắng")
+  if (effectiveLabel) {
+    const byLabel = findBestUserByLabel(effectiveLabel, true);
+    if (byLabel) {
+      if (customerUserMap[cid] !== byLabel._id) {
+        bindCidToUser(cid, byLabel, byLabel.name);
+        persistAiState();
+      }
+      return byLabel;
+    }
+    // Check if an explicit user_id mapping exists AND its name matches the label (or was explicitly bound)
+    const mappedId = customerUserMap[cid];
+    if (mappedId) {
+      const found = customers.find((u) => u._id === mappedId);
+      if (found) return found;
+    }
+    // Never blindly bill an unrelated in-store customer (e.g. ordered[0] = Giang) when an explicit label didn't match!
+    return null;
+  }
+
+  // 2. Direct user_id mapping when no label override exists
   const mappedId = customerUserMap[cid];
   if (mappedId) {
     const found = customers.find((u) => u._id === mappedId);
     if (found) return found;
   }
 
-  const label = (liveStats?.customer_labels?.[cid] || customerLabels[cid] || '').trim();
-  if (label) {
-    const lblNorm = label.toLowerCase();
-    const byName = customers.find(
-      (u) => (u.name || '').toLowerCase().trim() === lblNorm || u.phone_number === label
-    );
-    if (byName) return byName;
-  }
-
+  // 3. Fallback ONLY when unambiguous (1 shopper in store, or only 1 unassigned shopper left)
   const inStore = customers.filter((u) => u.is_in_store);
   if (inStore.length === 1) {
     return inStore[0];
   }
 
   if (inStore.length > 1) {
-    const openVisits = store.data.gateVisits || [];
-    const ordered = inStore.slice().sort((a, b) => {
-      const va = openVisits.find((v) => v.customerId === a._id && !v.exitAt)?.entryAt || a.created_at || '';
-      const vb = openVisits.find((v) => v.customerId === b._id && !v.exitAt)?.entryAt || b.created_at || '';
-      return new Date(va) - new Date(vb);
-    });
-    const numMatch = String(cid).match(/\d+/);
-    const idx = numMatch ? parseInt(numMatch[0], 10) - 1 : -1;
-    if (idx >= 0 && idx < ordered.length) {
-      return ordered[idx];
+    const assignedIds = new Set(Object.values(customerUserMap));
+    const unassigned = inStore.filter((u) => !assignedIds.has(u._id));
+    if (unassigned.length === 1) {
+      return unassigned[0];
     }
   }
 
@@ -147,6 +235,9 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
     return { cameraOnline: false, matched: false, user: null, strictReject: false };
   }
 
+  // Always sync camera labels & bindings before resolving shopper
+  await autoSyncLabelsWithStats(liveStats);
+
   const prodName = product?.name || '';
   const nowSec = Number(liveStats.timestamp) || Date.now() / 1000;
   const activeHolds = Array.isArray(liveStats.recent_interactions) ? liveStats.recent_interactions : [];
@@ -155,13 +246,19 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
     .sort((a, b) => (Number(b.ts) || 0) - (Number(a.ts) || 0));
   const present = (Array.isArray(liveStats.customers_present) ? liveStats.customers_present : [])
     .filter((p) => p.customer_id);
+  const presentCids = new Set(present.map((p) => p.customer_id));
 
   let aiCid = null;
 
-  // 1. Live active physical holds ("Có cầm")
+  // 1. Live active physical holds ("Có cầm") — strongly prioritize customers currently visible before shelf
+  const visibleHolds = presentCids.size > 0
+    ? activeHolds.filter((h) => h.customer_id && presentCids.has(h.customer_id))
+    : activeHolds;
+  const holdPool = visibleHolds.length > 0 ? visibleHolds : (presentCids.size === 0 ? activeHolds : []);
+
   let bestHold = null;
   let bestHoldRank = -1;
-  for (const h of activeHolds) {
+  for (const h of holdPool) {
     if (!h.customer_id) continue;
     const rank = matchProductRank(h.product, prodName);
     if (rank > bestHoldRank) {
@@ -169,27 +266,34 @@ export async function resolveShopperFromCamera(product, deltaUnits = 1) {
       bestHold = h;
     }
   }
-  if (bestHold && (bestHoldRank > 0 || activeHolds.length === 1)) {
+  if (bestHold && (bestHoldRank > 0 || holdPool.length === 1)) {
     aiCid = bestHold.customer_id;
   }
 
-  // 2. Recent pickup / confirmed_hold events within last 10s
+  // 2. Recent pickup / confirmed_hold events within last 10s — prioritize customers actually seen by camera right now
   if (!aiCid && pickupEvents.length > 0) {
-    const pickups = pickupEvents.filter((e) => e.event_type === 'pickup' || e.event_type === 'confirmed_hold');
+    const visibleEvents = presentCids.size > 0
+      ? pickupEvents.filter((e) => e.customer_id && presentCids.has(e.customer_id))
+      : pickupEvents;
+    const eventPool = visibleEvents.length > 0
+      ? visibleEvents
+      : (presentCids.size === 0 ? pickupEvents : []);
+
+    const pickups = eventPool.filter((e) => e.event_type === 'pickup' || e.event_type === 'confirmed_hold');
     const exactOrSub = pickups.find((e) => matchProductRank(e.product, prodName) > 0);
     if (exactOrSub) {
       aiCid = exactOrSub.customer_id;
     } else if (pickups.length > 0 && nowSec - Number(pickups[0].ts || 0) <= 8.0) {
       aiCid = pickups[0].customer_id;
     } else {
-      const reaches = pickupEvents.filter((e) => e.event_type === 'reach' && nowSec - Number(e.ts || 0) <= 6.0);
+      const reaches = eventPool.filter((e) => e.event_type === 'reach' && nowSec - Number(e.ts || 0) <= 6.0);
       if (reaches.length > 0) {
         aiCid = reaches[0].customer_id;
       }
     }
   }
 
-  // 3. Single recognized customer standing alone before the shelf
+  // 3. Single recognized customer standing alone before the shelf (e.g. only Thắng visible while Giang is absent)
   if (!aiCid && present.length === 1) {
     aiCid = present[0].customer_id;
   }
@@ -268,23 +372,29 @@ async function autoSyncLabelsWithStats(liveStats) {
   if (!liveStats || !Array.isArray(liveStats.customers_present)) return;
   const pyLabels = liveStats.customer_labels || {};
 
-  // 1. Absorb any auto-bindings created on the Python side into Node's customerLabels & customerUserMap
+  // 1. Absorb any bindings created on the Python side into Node's customerLabels & customerUserMap (accent-insensitive)
+  let dirty = false;
   for (const [cid, cname] of Object.entries(pyLabels)) {
-    if (cname && !customerLabels[cid]) {
-      customerLabels[cid] = cname;
+    const cleanName = String(cname || '').trim();
+    if (!cleanName) continue;
+    if (!customerLabels[cid]) {
+      customerLabels[cid] = cleanName;
+      dirty = true;
     }
-    if (cname && !customerUserMap[cid]) {
-      const matched = (store.data.users || []).find(
-        (u) => u.role !== 'admin' && (u.name || '').toLowerCase().trim() === String(cname).toLowerCase().trim()
-      );
-      if (matched) {
-        customerUserMap[cid] = matched._id;
-        pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== matched._id);
-      }
+    const matched = findBestUserByLabel(cleanName, true);
+    if (matched && customerUserMap[cid] !== matched._id) {
+      bindCidToUser(cid, matched, customerLabels[cid] || matched.name);
+      dirty = true;
     }
+  }
+  if (dirty) {
+    persistAiState();
   }
 
   // 2. Any AI customer_id without a name yet -> bind from unassigned in-store RFID customers
+  //    ONLY auto-bind unambiguously when there is 1 unassigned customer in store (or exact matching count
+  //    of unnamed visible people vs unassigned in-store customers). When multiple people are in store
+  //    (e.g. Giang & Thắng) and only 1 walks up first, do NOT randomly assign Giang to Thắng's face!
   const assignedUserIds = new Set(Object.values(customerUserMap));
   const openVisits = store.data.gateVisits || [];
   const inStoreUsers = (store.data.users || [])
@@ -295,14 +405,17 @@ async function autoSyncLabelsWithStats(liveStats) {
       return new Date(va) - new Date(vb);
     });
 
+  const unnamedPresent = liveStats.customers_present.filter((p) => p?.customer_id && !customerLabels[p.customer_id]);
+  const canAutoBind =
+    inStoreUsers.length > 0 &&
+    (inStoreUsers.length === 1 || unnamedPresent.length >= inStoreUsers.length);
+
   for (const person of liveStats.customers_present) {
     const cid = person?.customer_id;
     if (!cid) continue;
-    if (!customerLabels[cid] && inStoreUsers.length > 0) {
+    if (!customerLabels[cid] && canAutoBind && inStoreUsers.length > 0) {
       const target = inStoreUsers.shift();
-      customerLabels[cid] = target.name;
-      customerUserMap[cid] = target._id;
-      pendingCameraEntries = pendingCameraEntries.filter((p) => p.user_id !== target._id);
+      bindCidToUser(cid, target, target.name);
       person.display_name = target.name;
       liveStats.customer_labels = { ...(liveStats.customer_labels || {}), [cid]: target.name };
       persistAiState();
@@ -649,14 +762,16 @@ router.post('/label-customer', requireAdmin, async (req, res) => {
   if (!cid) {
     return res.status(400).json({ success: false, error: 'Thiếu mã khách hàng (customer_id)' });
   }
+  let resolvedLabel = cname;
   if (cname) {
-    customerLabels[cid] = cname;
     const matchedUser = user_id
       ? store.data.users.find((u) => u._id === user_id && u.role !== 'admin')
-      : store.data.users.find((u) => u.role !== 'admin' && (u.name || '').toLowerCase().trim() === cname.toLowerCase());
+      : findBestUserByLabel(cname, true);
     if (matchedUser) {
-      customerUserMap[cid] = matchedUser._id;
+      resolvedLabel = matchedUser.name;
+      bindCidToUser(cid, matchedUser, matchedUser.name);
     } else {
+      customerLabels[cid] = cname;
       delete customerUserMap[cid];
     }
   } else {
@@ -666,7 +781,7 @@ router.post('/label-customer', requireAdmin, async (req, res) => {
 
   try {
     persistAiState();
-    await forwardControl({ customer_id: cid, customer_name: cname });
+    await forwardControl({ customer_id: cid, customer_name: resolvedLabel });
   } catch {
     // AI process may not be running yet; label is cached and re-applied on start
   }
