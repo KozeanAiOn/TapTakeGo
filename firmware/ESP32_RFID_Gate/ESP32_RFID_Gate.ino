@@ -29,7 +29,6 @@
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
-#include <Preferences.h>
 #include <PubSubClient.h>
 #include <SPI.h>
 #include <MFRC522.h>
@@ -73,7 +72,6 @@ const unsigned long HEARTBEAT_INTERVAL  = 15000UL; // Gui trang thai online moi 
 const byte MAX_RECENT_UIDS = 64;
 
 MFRC522 rfid(SS_PIN, RST_PIN);
-Preferences prefs;
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
 
@@ -92,7 +90,6 @@ unsigned long lastMqttRetryMs = 0;
 unsigned long lastHeartbeatMs = 0;
 unsigned long lastHttpHeartbeatMs = 0;
 unsigned long lastWifiLogMs = 0;
-unsigned long lastCloudLookupMs = 0;
 bool wifiWasConnected = false;
 bool mdnsStarted = false;
 int mqttFailCount = 0;
@@ -430,79 +427,15 @@ void setupWiFi() {
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
 
-bool isValidIpv4Str(const String &ip) {
-  IPAddress parsed;
-  if (!parsed.fromString(ip)) return false;
-  if (parsed[0] == 0 || parsed[0] == 127 || parsed[0] == 255) return false;
-  return true;
-}
-
-bool fetchPiLanIpFromHealth(String &outIp) {
-  if (WiFi.status() != WL_CONNECTED) return false;
-  if (!WEB_SERVER_URL || strlen(WEB_SERVER_URL) < 8) return false;
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  String url = String(WEB_SERVER_URL) + "/api/health";
-  if (!http.begin(secureClient, url)) return false;
-  http.setTimeout(3500);
-  int code = http.GET();
-  bool ok = false;
-  if (code == 200) {
-    String body = http.getString();
-    int idx = body.indexOf("\"lan_ip\"");
-    if (idx >= 0) {
-      int colon = body.indexOf(':', idx);
-      int q1 = body.indexOf('"', colon + 1);
-      int q2 = (q1 >= 0) ? body.indexOf('"', q1 + 1) : -1;
-      if (q1 >= 0 && q2 > q1) {
-        String candidate = body.substring(q1 + 1, q2);
-        candidate.trim();
-        if (isValidIpv4Str(candidate)) {
-          outIp = candidate;
-          ok = true;
-        }
-      }
-    }
-  }
-  http.end();
-  return ok;
-}
-
 void resolveMqttHost() {
-  // 1) Lan dau: thu IP thanh cong gan nhat luu trong Flash (hoac MQTT_SERVER)
-  if (mqttFailCount == 0) {
-    if (!isValidIpv4Str(activeMqttHost)) activeMqttHost = String(MQTT_SERVER);
-    mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
-    return;
-  }
-
-  // 2) Thu do tim taptakego.local qua mDNS trong mang LAN / 4G Hotspot
-  if (mdnsStarted && MQTT_MDNS_HOST && strlen(MQTT_MDNS_HOST) > 0) {
-    IPAddress mdnsIp = MDNS.queryHost(MQTT_MDNS_HOST, 900);
+  activeMqttHost = String(MQTT_SERVER);
+  // Neu da thu IP tinh 2 lan khong duoc, thu do tim taptakego.local qua mDNS trong mang LAN
+  if (mqttFailCount >= 2 && mdnsStarted && MQTT_MDNS_HOST && strlen(MQTT_MDNS_HOST) > 0) {
+    IPAddress mdnsIp = MDNS.queryHost(MQTT_MDNS_HOST, 1200);
     if (mdnsIp[0] != 0 && mdnsIp[0] != 255) {
       activeMqttHost = mdnsIp.toString();
       Serial.printf("[mDNS] Tim thay %s.local tai IP: %s\n", MQTT_MDNS_HOST, activeMqttHost.c_str());
-      mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
-      return;
     }
-  }
-
-  // 3) Neu dien thoai 4G chan mDNS: hoi truc tiep Pi qua HTTPS /api/health (toi da moi 10s khi offline)
-  unsigned long now = millis();
-  if (mqttFailCount >= 2 && (lastCloudLookupMs == 0 || (now - lastCloudLookupMs) >= 10000UL)) {
-    lastCloudLookupMs = now;
-    String discoveredIp = "";
-    if (fetchPiLanIpFromHealth(discoveredIp)) {
-      activeMqttHost = discoveredIp;
-      Serial.printf("[AUTO-IP] Nhan IP LAN moi cua Raspberry Pi tu Web: %s\n", activeMqttHost.c_str());
-      mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
-      return;
-    }
-  }
-
-  if (mqttFailCount % 4 == 3) {
-    activeMqttHost = String(MQTT_SERVER);
   }
   mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
 }
@@ -559,11 +492,7 @@ void ensureWiFiAndMQTT() {
   Serial.printf("[MQTT] Dang ket noi Broker %s:%d ...\n", activeMqttHost.c_str(), MQTT_PORT);
   if (mqttClient.connect(clientId.c_str(), MQTT_STATUS_TOPIC, 0, false, willPayload)) {
     mqttFailCount = 0;
-    if (isValidIpv4Str(activeMqttHost) && prefs.getString("mqtt_ip", "") != activeMqttHost) {
-      prefs.putString("mqtt_ip", activeMqttHost);
-    }
-    Serial.printf("[MQTT] Da ket noi thanh cong %s:%d! San sang gui the RFID khong day len Web.\n",
-                  activeMqttHost.c_str(), MQTT_PORT);
+    Serial.println("[MQTT] Da ket noi thanh cong! San sang gui the RFID khong day len Web.");
     mqttClient.subscribe(MQTT_FEEDBACK_TOPIC);
     mqttClient.subscribe(MQTT_EXIT_TOPIC);
     publishStatus(true);
@@ -632,10 +561,8 @@ void setup() {
   initRc522();
   lastRetryMs = millis();
 
-  prefs.begin("ttg_rfid", false);
   setupWiFi();
-  activeMqttHost = prefs.getString("mqtt_ip", MQTT_SERVER);
-  if (!isValidIpv4Str(activeMqttHost)) activeMqttHost = String(MQTT_SERVER);
+  activeMqttHost = String(MQTT_SERVER);
   mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setBufferSize(512);

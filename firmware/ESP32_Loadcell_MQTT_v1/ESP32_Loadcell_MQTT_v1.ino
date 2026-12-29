@@ -20,9 +20,6 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-#include <ESPmDNS.h>
 #include <PubSubClient.h>
 #include <HX711.h>
 #include <Preferences.h>
@@ -38,10 +35,8 @@ const char* SLOT_ID = "KH1_2";
 const char* WIFI_SSID     = "Minh Hien";    // <-- Tên WiFi của bạn
 const char* WIFI_PASSWORD = "Khongbiet";    // <-- Mật khẩu WiFi của bạn
 
-// Địa chỉ IP mặc định của Raspberry Pi (cổng 1883) + tự dò IP mới khi dùng 4G Hotspot!
-const char* MQTT_SERVER     = "192.168.1.184"; // IP mạng nhà mặc định
-const char* MQTT_MDNS_HOST  = "taptakego";     // Lớp 2: tự dò taptakego.local trong mạng LAN/4G
-const char* WEB_HEALTH_URL  = "https://taptakego.tail9f43b5.ts.net/api/health"; // Lớp 3: hỏi trực tiếp Pi IP Wi-Fi 4G hiện tại
+// Địa chỉ IP của máy tính đang chạy Backend Tap Take Go Server
+const char* MQTT_SERVER     = "192.168.1.184"; // <-- IP máy tính của bạn (cổng 1883)
 const int   MQTT_PORT       = 1883;
 const char* MQTT_TOPIC      = "store/sensor/weight";
 const char* MQTT_CMD_PREFIX = "store/sensor/cmd/";
@@ -111,12 +106,8 @@ uint8_t medCount = 0;
 unsigned long lastSampleTime = 0;
 unsigned long lastSendTime   = 0;
 unsigned long lastMqttRetry  = 0;
-unsigned long lastCloudLookupMs = 0;
 unsigned long driftStartMs   = 0;
 unsigned long lastCmdMs      = 0;
-int mqttFailCount = 0;
-bool mdnsStarted = false;
-String activeMqttHost = "";
 float lastSentWeight = -9999.0f;
 bool  lastSentStable = false;
 
@@ -366,90 +357,7 @@ void setupWiFi() {
   Serial.println(WIFI_SSID);
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
-  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-}
-
-bool isValidIpv4Str(const String& ip) {
-  IPAddress parsed;
-  if (!parsed.fromString(ip)) return false;
-  if (parsed[0] == 0 || parsed[0] == 127 || parsed[0] == 255) return false;
-  return true;
-}
-
-bool fetchPiLanIpFromHealth(String& outIp) {
-  if (WiFi.status() != WL_CONNECTED) return false;
-  WiFiClientSecure secureClient;
-  secureClient.setInsecure();
-  HTTPClient http;
-  if (!http.begin(secureClient, WEB_HEALTH_URL)) return false;
-  http.setTimeout(3500);
-  int code = http.GET();
-  bool ok = false;
-  if (code == 200) {
-    String body = http.getString();
-    int idx = body.indexOf("\"lan_ip\"");
-    if (idx >= 0) {
-      int colon = body.indexOf(':', idx);
-      int q1 = body.indexOf('"', colon + 1);
-      int q2 = (q1 >= 0) ? body.indexOf('"', q1 + 1) : -1;
-      if (q1 >= 0 && q2 > q1) {
-        String candidate = body.substring(q1 + 1, q2);
-        candidate.trim();
-        if (isValidIpv4Str(candidate)) {
-          outIp = candidate;
-          ok = true;
-        }
-      }
-    }
-  }
-  http.end();
-  return ok;
-}
-
-void resolveMqttHost() {
-  if (!mdnsStarted && WiFi.status() == WL_CONNECTED) {
-    String hostTag = String("ttg-scale-") + SLOT_ID;
-    hostTag.toLowerCase();
-    mdnsStarted = MDNS.begin(hostTag.c_str());
-  }
-
-  // Lớp 1 (lần đầu): thử IP thành công gần nhất lưu trong Flash (hoặc mặc định MQTT_SERVER)
-  if (mqttFailCount == 0) {
-    if (!isValidIpv4Str(activeMqttHost)) activeMqttHost = String(MQTT_SERVER);
-    mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
-    return;
-  }
-
-  // Lớp 2: tự dò taptakego.local qua mDNS trong mạng LAN / 4G Hotspot
-  if (mdnsStarted && MQTT_MDNS_HOST && strlen(MQTT_MDNS_HOST) > 0) {
-    IPAddress mdnsIp = MDNS.queryHost(MQTT_MDNS_HOST, 900);
-    if (mdnsIp[0] != 0 && mdnsIp[0] != 255) {
-      activeMqttHost = mdnsIp.toString();
-      Serial.printf("[mDNS] Tim thay %s.local tai IP: %s\n", MQTT_MDNS_HOST, activeMqttHost.c_str());
-      mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
-      return;
-    }
-  }
-
-  // Lớp 3 (chống chặn mDNS trên 4G Hotspot): hỏi trực tiếp Pi qua HTTPS /api/health (tối đa mỗi 10s khi offline)
-  unsigned long now = millis();
-  if (mqttFailCount >= 2 && (lastCloudLookupMs == 0 || (now - lastCloudLookupMs) >= 10000UL)) {
-    lastCloudLookupMs = now;
-    String discoveredIp = "";
-    if (fetchPiLanIpFromHealth(discoveredIp)) {
-      activeMqttHost = discoveredIp;
-      Serial.printf("[AUTO-IP] Nhan IP LAN moi cua Raspberry Pi tu Web: %s\n", activeMqttHost.c_str());
-      mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
-      return;
-    }
-  }
-
-  // Fallback xen kẽ lại IP mặc định nhà (192.168.1.184) phòng trường hợp vừa chuyển từ 4G về lại Wi-Fi nhà
-  if (mqttFailCount % 4 == 3) {
-    activeMqttHost = String(MQTT_SERVER);
-  }
-  mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
 }
 
 void ensureMQTTConnected() {
@@ -457,28 +365,20 @@ void ensureMQTTConnected() {
   if (mqttClient.connected()) return;
 
   unsigned long now = millis();
-  unsigned long retryGap = (mqttFailCount >= 4) ? 5000UL : 2500UL;
-  if (now - lastMqttRetry < retryGap) return;
+  if (now - lastMqttRetry < 2000) return;
   lastMqttRetry = now;
 
-  resolveMqttHost();
-
   String clientId = String("TTG_Scale_") + SLOT_ID + "_" + String(random(0xffff), HEX);
-  Serial.printf("[MQTT] Connecting to broker %s:%d as %s...\n", activeMqttHost.c_str(), MQTT_PORT, clientId.c_str());
+  Serial.printf("[MQTT] Connecting to broker %s:%d as %s...\n", MQTT_SERVER, MQTT_PORT, clientId.c_str());
 
   if (mqttClient.connect(clientId.c_str())) {
-    mqttFailCount = 0;
-    if (isValidIpv4Str(activeMqttHost) && prefs.getString("mqtt_ip", "") != activeMqttHost) {
-      prefs.putString("mqtt_ip", activeMqttHost);
-    }
-    Serial.printf("[MQTT] Connected to %s:%d! Ready to stream real-time data.\n", activeMqttHost.c_str(), MQTT_PORT);
+    Serial.println("[MQTT] Connected successfully! Ready to stream real-time data.");
     String cmdTopic = String(MQTT_CMD_PREFIX) + SLOT_ID;
     mqttClient.subscribe(cmdTopic.c_str());
     mqttClient.subscribe("store/sensor/cmd/ALL");
     Serial.printf("[MQTT] Subscribed remote commands: %s & store/sensor/cmd/ALL\n", cmdTopic.c_str());
   } else {
-    mqttFailCount++;
-    Serial.printf("[MQTT] Connection failed to %s:%d, rc=%d. Retry soon.\n", activeMqttHost.c_str(), MQTT_PORT, mqttClient.state());
+    Serial.printf("[MQTT] Connection failed, rc=%d. Will retry in 2s.\n", mqttClient.state());
   }
 }
 
@@ -836,13 +736,11 @@ void setup() {
   u8g2.begin();
 #endif
 
-  // 3. Khởi tạo bộ nhớ EEPROM lưu hệ số hiệu chuẩn, khối lượng mẫu & IP Pi gần nhất
+  // 3. Khởi tạo bộ nhớ EEPROM lưu hệ số hiệu chuẩn & khối lượng mẫu
   prefs.begin("ttg_scale", false);
   calFactor  = prefs.getFloat("cal", DEFAULT_CAL_FACTOR);
   unitWeight = prefs.getFloat("unit_w", DEFAULT_UNIT_WEIGHT);
-  activeMqttHost = prefs.getString("mqtt_ip", MQTT_SERVER);
-  if (!isValidIpv4Str(activeMqttHost)) activeMqttHost = String(MQTT_SERVER);
-  Serial.printf("[INIT] CalFactor: %.2f | UnitWeight: %.1fg | LastMQTT: %s\n", calFactor, unitWeight, activeMqttHost.c_str());
+  Serial.printf("[INIT] CalFactor: %.2f | UnitWeight: %.1fg\n", calFactor, unitWeight);
 
   // 4. Khởi tạo chân HX711
   pinMode(HX711_SCK_PIN, OUTPUT);
@@ -861,13 +759,12 @@ void setup() {
     Serial.println("[HX711] Sensor NOT DETECTED! Please check wiring.");
   }
 
-  // 5. Kết nối WiFi & MQTT (tự dò IP Pi qua mDNS + Web /api/health khi đổi sang 4G Hotspot)
+  // 5. Kết nối WiFi & MQTT (hỗ trợ nhận lệnh hiệu chỉnh từ xa từ Web Quản trị)
   setupWiFi();
-  mqttClient.setServer(activeMqttHost.c_str(), MQTT_PORT);
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setBufferSize(512);
-  mqttClient.setSocketTimeout(2); // 2 giay (an toan cho ca ESP32 Core 2.x & 3.x)
-  mqttClient.setKeepAlive(20);
+  espClient.setTimeout(1);
 }
 
 // ==============================================================================
